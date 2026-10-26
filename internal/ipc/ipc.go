@@ -34,6 +34,7 @@ const (
 	OpLog      = "log"      // reply with recent manager log lines
 	OpUsers    = "users"    // reread the users who may connect and reopen the pipe for them
 	OpSettings = "settings" // save and apply Settings
+	OpProxy    = "proxy"    // serve Name's proxy on Listen through its running adapter, or stop it when Listen is empty
 )
 
 // Ways a tunnel runs.
@@ -60,6 +61,8 @@ type Request struct {
 	As     string `json:",omitempty"`
 	Config string `json:",omitempty"`
 	Boot   bool   `json:",omitempty"`
+	// Listen is the address OpProxy serves the proxy on.
+	Listen string `json:",omitempty"`
 	// Settings are the machine-wide choices OpSettings saves.
 	Settings *settings.Settings `json:",omitempty"`
 }
@@ -80,7 +83,8 @@ type Tunnel struct {
 	// Mode and Apps describe a Split VPN.
 	Mode string `json:",omitempty"`
 	Apps int    `json:",omitempty"`
-	// Listen is a proxy's address.
+	// Listen is the proxy's address, of a proxy or of a Split VPN or VPN
+	// that also serves its proxy through its adapter.
 	Listen string `json:",omitempty"`
 	// ConfigHash identifies the configuration text the tunnel runs, so a
 	// client can tell when the file on disk has changed since.
@@ -117,6 +121,12 @@ func (s *Status) Find(name string) *Tunnel {
 // Running reports whether the tunnel is starting or up.
 func (t *Tunnel) Running() bool {
 	return t != nil && (t.State == StateStarting || t.State == StateUp)
+}
+
+// Proxying reports whether the running tunnel serves a proxy, as a proxy or
+// beside its adapter.
+func (t *Tunnel) Proxying() bool {
+	return t.Running() && t.Listen != ""
 }
 
 // ConfigHash identifies configuration text.

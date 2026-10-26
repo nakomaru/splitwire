@@ -307,6 +307,15 @@ func (t *Tunnel) SetDirect(direct []netip.Prefix) error {
 	return nil
 }
 
+// InterfaceIndex is the adapter's interface index.
+func (t *Tunnel) InterfaceIndex() (uint32, error) {
+	row, err := t.luid.Interface()
+	if err != nil {
+		return 0, fmt.Errorf("look up the adapter: %w", err)
+	}
+	return row.InterfaceIndex, nil
+}
+
 // peerEndpoints are the resolved endpoints of the peers that have one.
 func peerEndpoints(c *config.Config) ([]netip.AddrPort, error) {
 	var eps []netip.AddrPort

@@ -1,7 +1,9 @@
-// Package proxy runs a tunnel in user space as a local SOCKS5 and HTTP
-// proxy. The tunnel has its own TCP/IP stack and no network adapter, so any
-// number of proxy tunnels run beside each other and beside VPN tunnels, and
-// its packets go straight to its endpoint over the physical link.
+// Package proxy serves a tunnel as a local SOCKS5 and HTTP proxy. A proxy
+// tunnel runs in user space with its own TCP/IP stack and no network
+// adapter, so any number run beside each other and beside VPN tunnels, and
+// its packets go straight to its endpoint over the physical link. A tunnel
+// that runs as the Split VPN or a VPN can serve its proxy through its
+// adapter instead, sharing the one WireGuard session its server allows.
 package proxy
 
 import (
@@ -32,14 +34,14 @@ import (
 // DefaultMTU is the tunnel MTU when [Interface] sets none.
 const DefaultMTU = 1420
 
-// Proxy is a running proxy tunnel.
+// Proxy is a running proxy.
 type Proxy struct {
-	cfg  *config.Config
+	cfg *config.Config
+	via network
+	ln  net.Listener
+	// dev and bind are the user space tunnel of a proxy that has its own.
 	dev  *device.Device
 	bind conn.Bind
-	tnet *netstack.Net
-	ln   net.Listener
-	dns  bool
 	// releaseEndpoints gives back the peer endpoints' routes.
 	releaseEndpoints func()
 	permits          *firewall.Permits
@@ -56,11 +58,32 @@ func Start(c *config.Config) (*Proxy, error) {
 	if !c.Proxy.IsValid() {
 		return nil, errors.New("the configuration has no Proxy address")
 	}
-	p := &Proxy{cfg: c, dns: len(c.WG.Interface.DNS) > 0, conns: make(map[net.Conn]struct{})}
+	p := &Proxy{cfg: c, conns: make(map[net.Conn]struct{})}
 	if err := p.start(); err != nil {
 		p.Close()
 		return nil, err
 	}
+	return p, nil
+}
+
+// StartOn serves c's proxy on c.Proxy through the running network adapter
+// with the interface index, so the proxy shares the adapter's WireGuard
+// session instead of opening a second one with the same key.
+func StartOn(c *config.Config, index uint32) (*Proxy, error) {
+	if !c.Proxy.IsValid() {
+		return nil, errors.New("the configuration has no Proxy address")
+	}
+	p := &Proxy{
+		cfg:   c,
+		via:   adapter{index: index, v4: c.TunnelAddress(true), v6: c.TunnelAddress(false)},
+		conns: make(map[net.Conn]struct{}),
+	}
+	var err error
+	if p.ln, err = net.Listen("tcp", c.Proxy.String()); err != nil {
+		return nil, fmt.Errorf("proxy: %w", err)
+	}
+	p.wg.Add(1)
+	go p.serve()
 	return p, nil
 }
 
@@ -113,7 +136,7 @@ func (p *Proxy) start() error {
 	if err != nil {
 		return err
 	}
-	p.tnet = tnet
+	p.via = stack{tnet: tnet, dns: len(c.WG.Interface.DNS) > 0}
 	p.bind = conn.NewDefaultBind()
 	prefix := "Proxy " + c.WG.Name + ": "
 	p.dev = device.NewDevice(tdev, p.bind, &device.Logger{
@@ -211,8 +234,12 @@ func (p *Proxy) handle(c net.Conn) {
 	}
 }
 
-// Peers reports the live peer statistics.
+// Peers reports the live peer statistics of a proxy with its own tunnel,
+// and nil for one that shares an adapter's.
 func (p *Proxy) Peers() ([]stats.Peer, error) {
+	if p.dev == nil {
+		return nil, nil
+	}
 	text, err := p.dev.IpcGet()
 	if err != nil {
 		return nil, err

@@ -14,20 +14,13 @@ import (
 const fallbackDelay = 250 * time.Millisecond
 
 // resolve returns the addresses of host the tunnel has a family for,
-// alternating families and starting with IPv6. Host names resolve through
-// the tunnel's DNS servers, or through the system's when [Interface] sets
-// none.
+// alternating families and starting with IPv6.
 func (p *Proxy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	var ips []netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ips = []netip.Addr{ip.Unmap()}
 	} else {
-		var names []string
-		if p.dns {
-			names, err = p.tnet.LookupContextHost(ctx, host)
-		} else {
-			names, err = net.DefaultResolver.LookupHost(ctx, host)
-		}
+		names, err := p.via.lookupHost(ctx, host)
 		if err != nil {
 			return nil, err
 		}
@@ -121,7 +114,7 @@ func (p *Proxy) dial(ctx context.Context, address string) (net.Conn, error) {
 			started++
 			pending++
 			go func() {
-				c, err := p.tnet.DialContextTCPAddrPort(ctx, ap)
+				c, err := p.via.dialTCP(ctx, ap)
 				if err != nil {
 					results <- result{nil, err}
 					return

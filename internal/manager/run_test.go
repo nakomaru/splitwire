@@ -93,6 +93,71 @@ func TestReadEntries(t *testing.T) {
 	}
 }
 
+// Two tunnels clash when they reach a common peer with one key; another key
+// or another server is fine.
+func TestSameSession(t *testing.T) {
+	ip4 := parse(t, tunnelBase+"AllowedIPs = 0.0.0.0/0\n")
+	ip6 := parse(t, strings.Replace(tunnelBase, "203.0.113.7", "[2001:db8::7]", 1)+"AllowedIPs = 0.0.0.0/0\n")
+	if !sameSession(ip4, ip6) {
+		t.Fatal("one key to one server over two endpoints does not clash")
+	}
+	otherKey := parse(t, strings.Replace(tunnelBase, "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=",
+		"oK56DE9Ue9zK76rAc8pBl6opph+1v36lm7cXXsQKrQM=", 1)+"AllowedIPs = 0.0.0.0/0\n")
+	if sameSession(ip4, otherKey) {
+		t.Fatal("two keys to one server clash")
+	}
+	otherServer := parse(t, strings.Replace(tunnelBase, "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=",
+		"TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0=", 1)+"AllowedIPs = 0.0.0.0/0\n")
+	if sameSession(ip4, otherServer) {
+		t.Fatal("one key to two servers clashes")
+	}
+
+	m := &manager{tunnels: map[string]*running{"home-ip6": {as: ipc.AsSplit, cfg: ip6}}}
+	if got := m.sameSessionLocked("home", ip4); got != "home-ip6" {
+		t.Fatalf("clash found with %q", got)
+	}
+	// A tunnel switching how it runs does not clash with itself.
+	if got := m.sameSessionLocked("home-ip6", ip6); got != "" {
+		t.Fatalf("home-ip6 clashes with %q", got)
+	}
+}
+
+// A tunnel connecting through its adapter brings the proxy it serves now or
+// remembers, on its configuration's address when it has one.
+func TestBesideAddress(t *testing.T) {
+	none := netip.AddrPort{}
+	a := netip.MustParseAddrPort("127.0.0.1:1083")
+	b := netip.MustParseAddrPort("127.0.0.1:1090")
+	for _, tc := range []struct {
+		now, remembered, configured, want netip.AddrPort
+	}{
+		{none, none, a, none},
+		{a, none, none, a},
+		{none, a, none, a},
+		{none, a, b, b},
+		{a, none, b, b},
+	} {
+		if got := besideAddress(tc.now, tc.remembered, tc.configured); got != tc.want {
+			t.Errorf("besideAddress(%v, %v, %v) = %v, want %v", tc.now, tc.remembered, tc.configured, got, tc.want)
+		}
+	}
+}
+
+func TestProxiesFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), proxiesFile)
+	got, err := readProxies(path)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("missing file read as %v %v", got, err)
+	}
+	if err := writeProxies(path, map[string]string{"home": "127.0.0.1:1083"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = readProxies(path)
+	if err != nil || got["home"] != "127.0.0.1:1083" || len(got) != 1 {
+		t.Fatalf("read back %v %v", got, err)
+	}
+}
+
 // A watch ends when its client leaves, even while no status changes.
 func TestWatchEndsWhenClientLeaves(t *testing.T) {
 	m := &manager{watchers: make(map[chan ipc.Status]struct{})}

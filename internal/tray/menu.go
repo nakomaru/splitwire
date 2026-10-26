@@ -78,7 +78,11 @@ func (a *app) rebuild() {
 		m.vpn = a.vpnsMI.AddSubMenuItemCheckbox(name, "", false)
 		a.onClick(m.vpn, gen, func() { a.toggle(name, ipc.AsVPN) })
 		m.proxy = a.proxiesMI.AddSubMenuItemCheckbox(name, "", false)
-		a.onClick(m.proxy, gen, func() { a.toggle(name, ipc.AsProxy) })
+		a.onClick(m.proxy, gen, func() {
+			if !a.flipBeside(name) {
+				a.toggle(name, ipc.AsProxy)
+			}
+		})
 	}
 	systray.AddSeparator()
 
@@ -191,6 +195,9 @@ func short(t *ipc.Tunnel) string {
 	if t.As == ipc.AsProxy {
 		return "proxy " + t.Listen
 	}
+	if t.Listen != "" {
+		return roleName(t.As) + " + proxy " + t.Listen
+	}
 	return roleName(t.As)
 }
 
@@ -283,7 +290,8 @@ func (a *app) refreshLocked() {
 			splitName = name
 		case ipc.AsVPN:
 			vpns++
-		case ipc.AsProxy:
+		}
+		if t.Proxying() {
 			proxies++
 		}
 	}
@@ -335,8 +343,11 @@ func (a *app) refreshTunnel(name string, m *tunnelMenu, t *ipc.Tunnel, f tunnelF
 	show(m.apply, t != nil && t.State == ipc.StateUp && f.hash != "" && f.hash != t.ConfigHash)
 
 	// Split VPN, VPNs and Proxies submenus: each shows the tunnel with what it
-	// does that way, and where it runs now when it runs another way.
+	// does that way, and where it runs now when it runs another way. A Split
+	// VPN or VPN can serve its proxy too, so its Proxies item adds the proxy
+	// instead of replacing the connection.
 	running := t.Running()
+	adapter := running && ipc.Adapter(t.As)
 	items := []struct {
 		item *systray.MenuItem
 		as   string
@@ -359,13 +370,16 @@ func (a *app) refreshTunnel(name string, m *tunnelMenu, t *ipc.Tunnel, f tunnelF
 		default:
 			title += "  -  " + proxyDetail(f.cfg)
 		}
+		this := running && t.As == it.as
 		switch {
+		case it.as == ipc.AsProxy && adapter:
+			this = t.Listen != ""
+			title += "  (with the " + roleName(t.As) + ")"
 		case running && t.As != it.as:
 			title += "  (" + roleName(t.As) + " now)"
 		case t != nil && t.State != ipc.StateUp && t.As == it.as:
 			title += " (" + short(t) + ")"
 		}
-		this := running && t.As == it.as
 		it.item.SetTitle(title)
 		check(it.item, this)
 		enable(it.item, connected && f.error == "" && it.ok || this)

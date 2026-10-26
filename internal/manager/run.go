@@ -38,7 +38,9 @@ type running struct {
 	text    string
 	cfg     *config.Config
 	adapter *engine.Tunnel
-	proxy   *proxy.Proxy
+	// proxy is a proxy tunnel's proxy, or the proxy an adapter tunnel also
+	// serves through its adapter.
+	proxy *proxy.Proxy
 	// claims are the destinations the adapter routes for every app.
 	claims []netip.Prefix
 }
@@ -71,6 +73,10 @@ type manager struct {
 
 	// direct is the resolved Always direct list; op guards it.
 	direct []netip.Prefix
+
+	// proxies are the tunnels whose proxy comes along with their adapter,
+	// by name, with the address it last served; op guards it.
+	proxies map[string]string
 }
 
 type service struct{}
@@ -98,6 +104,12 @@ func (s *service) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan<-
 	set := settings.LoadOrDefaults()
 	m.status.Settings = set
 	m.direct = set.DirectPrefixes()
+	if dir, err := bootstrap.ConfigsDir(); err == nil {
+		m.proxies, err = readProxies(filepath.Join(dir, proxiesFile))
+		if err != nil {
+			log.Printf("Remembered proxies: %v", err)
+		}
+	}
 	if err := engine.SetSettings(set); err != nil {
 		log.Printf("Settings: %v", err)
 	}
@@ -202,6 +214,11 @@ func (m *manager) handle(c *ipc.Conn) {
 			m.saveState()
 		case ipc.OpDown:
 			m.down(req.Name)
+			m.saveState()
+		case ipc.OpProxy:
+			if err := m.setProxyText(req.Name, req.Listen); err != nil {
+				rep.Error = err.Error()
+			}
 			m.saveState()
 		case ipc.OpBoot:
 			if err := m.setBoot(req.Boot); err != nil {
@@ -406,6 +423,8 @@ func (m *manager) up(name, as, text string) error {
 	m.op.Lock()
 	defer m.op.Unlock()
 
+	remembered, _ := config.ParseProxy(m.proxies[name])
+	keep := besideAddress(m.proxyLocked(name), remembered, c.Proxy)
 	m.stopLocked(name)
 	if as == ipc.AsSplit {
 		if split := m.splitName(); split != "" {
@@ -437,6 +456,9 @@ func (m *manager) up(name, as, text string) error {
 		return err
 	}
 
+	if other := m.sameSessionLocked(name, c); other != "" {
+		return fail(sameSessionError(name, other, as))
+	}
 	r := &running{as: as, text: text, cfg: c}
 	if ipc.Adapter(as) {
 		m.refreshDirectLocked()
@@ -456,7 +478,200 @@ func (m *manager) up(name, as, text string) error {
 	m.tunMu.Unlock()
 	log.Printf("%s is up", name)
 	m.setTunnel(name, func(t *ipc.Tunnel) { t.State, t.Since = ipc.StateUp, time.Now() })
+	if keep.IsValid() && r.adapter != nil {
+		if err := m.setProxyLocked(name, keep); err != nil {
+			log.Printf("Warning: %s's proxy did not come back: %v", name, err)
+		}
+	}
 	return nil
+}
+
+// besideAddress is where a tunnel connecting as the Split VPN or a VPN
+// serves its proxy: nowhere unless it serves one now, as a proxy or beside
+// its adapter, or remembers one; then on its configuration's Proxy address,
+// or failing that the address it had.
+func besideAddress(now, remembered, configured netip.AddrPort) netip.AddrPort {
+	keep := now
+	if !keep.IsValid() {
+		keep = remembered
+	}
+	if keep.IsValid() && configured.IsValid() {
+		keep = configured
+	}
+	return keep
+}
+
+// proxyLocked is the address of the proxy the named tunnel serves, as a
+// proxy or beside its adapter, if any.
+func (m *manager) proxyLocked(name string) netip.AddrPort {
+	m.tunMu.RLock()
+	defer m.tunMu.RUnlock()
+	if r := m.tunnels[name]; r != nil && r.proxy != nil {
+		return r.proxy.Listen()
+	}
+	return netip.AddrPort{}
+}
+
+// setProxyText serves the named tunnel's proxy on listen, or stops it when
+// listen is empty.
+func (m *manager) setProxyText(name, listen string) error {
+	var ap netip.AddrPort
+	if listen != "" {
+		var err error
+		if ap, err = config.ParseProxy(listen); err != nil {
+			return err
+		}
+	}
+	m.op.Lock()
+	defer m.op.Unlock()
+	return m.setProxyLocked(name, ap)
+}
+
+// setProxyLocked serves the named Split VPN's or VPN's proxy on listen
+// through its adapter, or stops it when listen is invalid. The proxy shares
+// the adapter's WireGuard session, so it needs no key of its own. A proxy
+// that starts is remembered, and comes along whenever the tunnel connects
+// as the Split VPN or a VPN until it is stopped here.
+func (m *manager) setProxyLocked(name string, listen netip.AddrPort) error {
+	if !listen.IsValid() {
+		m.rememberLocked(name, listen)
+	}
+	m.tunMu.RLock()
+	r := m.tunnels[name]
+	m.tunMu.RUnlock()
+	if r == nil || r.adapter == nil {
+		if !listen.IsValid() {
+			return nil
+		}
+		return fmt.Errorf("%s is not connected as the Split VPN or a VPN", name)
+	}
+	old := r.proxy
+	if old != nil && old.Listen() == listen {
+		return nil
+	}
+	// The old proxy goes first, so a new one may take the same address.
+	if old != nil {
+		m.tunMu.Lock()
+		r.proxy = nil
+		m.tunMu.Unlock()
+		old.Close()
+		log.Printf("%s's proxy on %s stopped", name, old.Listen())
+		m.setTunnel(name, func(t *ipc.Tunnel) { t.Listen = "" })
+	}
+	if !listen.IsValid() {
+		return nil
+	}
+	index, err := r.adapter.InterfaceIndex()
+	if err != nil {
+		return err
+	}
+	c := *r.cfg
+	c.Proxy = listen
+	p, err := proxy.StartOn(&c, index)
+	if err != nil {
+		return err
+	}
+	m.tunMu.Lock()
+	r.proxy = p
+	m.tunMu.Unlock()
+	log.Printf("%s serves its proxy on %s through its adapter", name, listen)
+	m.setTunnel(name, func(t *ipc.Tunnel) { t.Listen = listen.String() })
+	m.rememberLocked(name, listen)
+	return nil
+}
+
+// rememberLocked records that the named tunnel's proxy comes along on
+// listen, or forgets it when listen is invalid.
+func (m *manager) rememberLocked(name string, listen netip.AddrPort) {
+	if m.proxies == nil {
+		m.proxies = make(map[string]string)
+	}
+	if listen.IsValid() {
+		if m.proxies[name] == listen.String() {
+			return
+		}
+		m.proxies[name] = listen.String()
+	} else {
+		if _, ok := m.proxies[name]; !ok {
+			return
+		}
+		delete(m.proxies, name)
+	}
+	dir, err := bootstrap.ConfigsDir()
+	if err == nil {
+		err = writeProxies(filepath.Join(dir, proxiesFile), m.proxies)
+	}
+	if err != nil {
+		log.Printf("Remember %s's proxy: %v", name, err)
+	}
+}
+
+// readProxies reads the remembered proxies; a missing file holds none.
+func readProxies(path string) (map[string]string, error) {
+	out := make(map[string]string)
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return make(map[string]string), err
+	}
+	return out, nil
+}
+
+func writeProxies(path string, proxies map[string]string) error {
+	b, err := json.Marshal(proxies)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o600)
+}
+
+// sameSessionLocked names a running tunnel, other than name, that connects
+// to one of c's peers with c's private key. A WireGuard server keeps one
+// endpoint per key and sends every reply to whichever client spoke last, so
+// two such tunnels take turns losing their traffic.
+func (m *manager) sameSessionLocked(name string, c *config.Config) string {
+	m.tunMu.RLock()
+	defer m.tunMu.RUnlock()
+	names := make([]string, 0, len(m.tunnels))
+	for n := range m.tunnels {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if n != name && sameSession(m.tunnels[n].cfg, c) {
+			return n
+		}
+	}
+	return ""
+}
+
+// sameSession reports whether a and b use one private key for a common peer.
+func sameSession(a, b *config.Config) bool {
+	if a.WG.Interface.PrivateKey != b.WG.Interface.PrivateKey {
+		return false
+	}
+	for _, p := range a.WG.Peers {
+		for _, q := range b.WG.Peers {
+			if p.PublicKey == q.PublicKey {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sameSessionError(name, other, as string) error {
+	if as == ipc.AsProxy {
+		return fmt.Errorf("%s already connects to this server with the same key, and the server answers only one of them. "+
+			"Turn on %s's proxy instead, which shares its connection, or give %s its own key", other, other, name)
+	}
+	return fmt.Errorf("%s already connects to this server with the same key, and the server answers only one of them. "+
+		"Disconnect %s first, or give %s its own key", other, other, name)
 }
 
 // splitName is the tunnel running as the Split VPN, if any.
@@ -577,10 +792,11 @@ func (m *manager) stopLocked(name string) {
 		return
 	}
 	m.setTunnel(name, func(t *ipc.Tunnel) { t.State = ipc.StateStopping })
+	if r.proxy != nil {
+		r.proxy.Close()
+	}
 	if r.adapter != nil {
 		r.adapter.Down()
-	} else {
-		r.proxy.Close()
 	}
 	log.Printf("%s is down", name)
 	m.removeTunnels(func(t *ipc.Tunnel) bool { return t.Name == name })

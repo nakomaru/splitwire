@@ -3,6 +3,7 @@ package tray
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -350,6 +351,39 @@ func (a *app) toggle(name, as string) {
 	} else {
 		a.run(name, as)
 	}
+}
+
+// flipBeside turns the proxy a tunnel connected as the Split VPN or a VPN
+// serves through its adapter on or off, leaving the connection up. It
+// reports false when the tunnel is connected neither way.
+func (a *app) flipBeside(name string) bool {
+	a.mu.Lock()
+	t := a.status.Find(name)
+	adapter := t.Running() && ipc.Adapter(t.As)
+	on := adapter && t.Listen != ""
+	a.mu.Unlock()
+	if !adapter {
+		return false
+	}
+	if on {
+		if _, err := call(ipc.Request{Op: ipc.OpProxy, Name: name}); err != nil {
+			errorBox("Could not stop %s's proxy:\n\n%v", name, err)
+		}
+		return true
+	}
+	path, err := userconf.Resolve(name)
+	var listen netip.AddrPort
+	if err == nil {
+		listen, err = userconf.EnsureProxy(path)
+	}
+	if err != nil {
+		errorBox("Could not pick a proxy port for %s:\n\n%v", name, err)
+		return true
+	}
+	if _, err := call(ipc.Request{Op: ipc.OpProxy, Name: name, Listen: listen.String()}); err != nil {
+		errorBox("Could not start %s's proxy:\n\n%v", name, err)
+	}
+	return true
 }
 
 // splitOff takes the Split VPN down.

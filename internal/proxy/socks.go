@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-
-	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 )
 
 // SOCKS5 protocol values (RFC 1928).
@@ -277,7 +275,7 @@ type association struct {
 
 	mu     sync.Mutex
 	client netip.AddrPort
-	v4, v6 *gonet.UDPConn
+	v4, v6 net.PacketConn
 	closed bool
 }
 
@@ -285,7 +283,7 @@ func (a *association) close() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.closed = true
-	for _, u := range []*gonet.UDPConn{a.v4, a.v6} {
+	for _, u := range []net.PacketConn{a.v4, a.v6} {
 		if u != nil {
 			u.Close()
 		}
@@ -294,7 +292,7 @@ func (a *association) close() {
 
 // socket returns the tunnel socket for the address family, opening it and
 // its reply reader on first use.
-func (a *association) socket(v4 bool) (*gonet.UDPConn, error) {
+func (a *association) socket(v4 bool) (net.PacketConn, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
@@ -309,7 +307,7 @@ func (a *association) socket(v4 bool) (*gonet.UDPConn, error) {
 		if !local.IsValid() {
 			return nil, errors.New("the tunnel has no address of that family")
 		}
-		u, err := a.p.tnet.ListenUDPAddrPort(netip.AddrPortFrom(local, 0))
+		u, err := a.p.via.listenUDP(netip.AddrPortFrom(local, 0))
 		if err != nil {
 			return nil, err
 		}
@@ -354,7 +352,7 @@ func (a *association) fromClient() {
 	}
 }
 
-func (a *association) toClient(u *gonet.UDPConn) {
+func (a *association) toClient(u net.PacketConn) {
 	buf := make([]byte, 64<<10)
 	for {
 		n, from, err := u.ReadFrom(buf)

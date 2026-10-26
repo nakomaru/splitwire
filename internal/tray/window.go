@@ -608,6 +608,11 @@ func (w *window) update() {
 		ok bool
 	}{{w.segSplit, ipc.AsSplit, picksApps}, {w.segVPN, ipc.AsVPN, true}, {w.segProxy, ipc.AsProxy, true}} {
 		this := running && t.As == seg.as
+		if seg.as == ipc.AsProxy {
+			// A Split VPN or VPN can serve its proxy too, so Proxy lights
+			// up beside it.
+			this = t.Proxying()
+		}
 		f.setOn(seg.c, this)
 		f.enable(seg.c, usable && seg.ok || this)
 	}
@@ -727,6 +732,9 @@ func (w *window) statusText(t *ipc.Tunnel, file tunnelFile) string {
 	default:
 		parts = append(parts, "Proxy on "+t.Listen)
 	}
+	if t.As != ipc.AsProxy && t.Listen != "" {
+		parts = append(parts, "proxy on "+t.Listen)
+	}
 	if !t.Since.IsZero() {
 		since := t.Since.Local()
 		layout := "15:04"
@@ -809,7 +817,11 @@ func (w *window) command(c *control, code uint16) {
 	case w.segVPN:
 		go w.a.run(name, ipc.AsVPN)
 	case w.segProxy:
-		go w.a.run(name, ipc.AsProxy)
+		go func() {
+			if !w.a.flipBeside(name) {
+				w.a.run(name, ipc.AsProxy)
+			}
+		}()
 	case w.reconnect:
 		go w.a.apply(name)
 	case w.tabs[tabVPN], w.tabs[tabProxy], w.tabs[tabDetails], w.tabs[tabText]:
@@ -883,10 +895,14 @@ func (w *window) contextMenu(c *control, x, y int32) {
 	file := w.snap.files[name]
 	usable := w.snap.link == linkConnected && file.error == ""
 	picksApps := file.cfg != nil && file.cfg.Mode != config.ModeFull
+	proxy := menuItem{text: "Connect as a proxy", check: t.Running() && t.As == ipc.AsProxy, disabled: !usable, run: func() { go w.a.run(name, ipc.AsProxy) }}
+	if t.Running() && ipc.Adapter(t.As) {
+		proxy = menuItem{text: "Serve its proxy too", check: t.Listen != "", disabled: !usable && t.Listen == "", run: func() { go w.a.flipBeside(name) }}
+	}
 	w.f.popup([]menuItem{
 		{text: "Connect as the Split VPN", check: t.Running() && t.As == ipc.AsSplit, disabled: !usable || !picksApps, run: func() { go w.a.run(name, ipc.AsSplit) }},
 		{text: "Connect as a VPN", check: t.Running() && t.As == ipc.AsVPN, disabled: !usable, run: func() { go w.a.run(name, ipc.AsVPN) }},
-		{text: "Connect as a proxy", check: t.Running() && t.As == ipc.AsProxy, disabled: !usable, run: func() { go w.a.run(name, ipc.AsProxy) }},
+		proxy,
 		{text: "Disconnect", disabled: !t.Running(), run: func() { go w.a.stop(name) }},
 		{},
 		{text: "Rename...\tF2", run: w.renameTunnel},

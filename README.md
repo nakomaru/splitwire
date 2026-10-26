@@ -20,6 +20,15 @@ Each tunnel runs one of three ways:
 - **Proxy**: a local SOCKS5 and HTTP proxy, entirely in user space, for the
   apps you point at it. Any number run at once.
 
+The Split VPN or a VPN can serve its proxy too, through its adapter and
+over the same connection: turn on **Proxy** while it runs. One tunnel then
+carries a game as the Split VPN and a browser or script through its proxy.
+A WireGuard server answers one connection per key, so this is how one key
+does both. SplitWire remembers the choice: the proxy comes back whenever
+that tunnel connects as the Split VPN or a VPN, until you turn Proxy off.
+A proxy that switches to the Split VPN or a VPN keeps serving, the same
+way.
+
 Traffic none of them takes goes out directly. Each tunnel connects straight
 to its own server, never through another tunnel.
 
@@ -96,6 +105,11 @@ splitwire import                 # copy tunnels from the WireGuard app
 splitwire qr code.png            # import a tunnel from a QR code; also --clipboard or --screen
 splitwire connect home           # connect a tunnel in the service, as the app does
 splitwire connect warp --proxy   # ... as a proxy
+splitwire connect home --proxy   # home runs as the Split VPN: serve its proxy too
+splitwire connect home --split --proxy
+                                 # connect as the Split VPN with its proxy
+splitwire disconnect home --proxy
+                                 # stop only that proxy
 splitwire disconnect warp        # disconnect it
 splitwire status                 # tunnels, peers and the split tunnel driver
 splitwire settings               # the Overview's settings
@@ -121,6 +135,9 @@ Running tunnels disconnect briefly during an update and reconnect.
 
 - Include mode cuts listed apps off from the local network.
 - Two VPNs cannot carry the same range.
+- Two tunnels with one key cannot connect to the same server at once: the
+  server sends every reply to whichever spoke last. SplitWire refuses the
+  second; serve the first one's proxy instead, or give each its own key.
 - A tunnel's `DNS` servers resolve names for every app, including the ones
   split tunneling leaves out.
 - Apps keep existing connections' routes, so start the tunnel first.

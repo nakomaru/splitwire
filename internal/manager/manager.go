@@ -41,6 +41,10 @@ const (
 	resumeFile  = "resume"
 )
 
+// proxiesFile holds the tunnels whose proxy comes along whenever they
+// connect as the Split VPN or a VPN, each with the address it last served.
+const proxiesFile = "proxies.json"
+
 // Choice is an install setting: kept as it is, turned on or turned off.
 type Choice int
 
@@ -186,7 +190,7 @@ func Uninstall() error {
 		return err
 	}
 	if dir, err := bootstrap.ConfigsDir(); err == nil {
-		for _, f := range []string{bootFile, runningFile, resumeFile, usersFile} {
+		for _, f := range []string{bootFile, runningFile, resumeFile, proxiesFile, usersFile} {
 			os.Remove(filepath.Join(dir, f))
 		}
 	}

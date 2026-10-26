@@ -160,7 +160,8 @@ func (w *window) overviewStatus() string {
 			split = t.Name
 		case ipc.AsVPN:
 			vpns = append(vpns, t.Name)
-		case ipc.AsProxy:
+		}
+		if t.Proxying() {
 			proxies = append(proxies, t.Name)
 		}
 	}
@@ -197,6 +198,9 @@ func (w *window) routeRows() []routeRow {
 		}
 		c := w.snap.files[t.Name].cfg
 		where := t.Name + " · " + roleName(t.As)
+		if t.Proxying() {
+			proxies = append(proxies, routeRow{"Apps set to the proxy " + t.Listen, t.Name + " · " + roleName(ipc.AsProxy)})
+		}
 		switch t.As {
 		case ipc.AsSplit:
 			what := plural(t.Apps, "app")
@@ -217,8 +221,6 @@ func (w *window) routeRows() []routeRow {
 				what = strings.Join(allowedIPs(c), ", ")
 			}
 			vpns = append(vpns, routeRow{what, where})
-		case ipc.AsProxy:
-			proxies = append(proxies, routeRow{"Apps set to the proxy " + t.Listen, where})
 		}
 	}
 	rows := append(split, vpns...)

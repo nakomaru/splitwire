@@ -56,11 +56,15 @@ const usage = `SplitWire ` + version + ` - a VPN client with per-app split tunne
 Usage:
   splitwire                             Open the app and its window (also by double-clicking)
   splitwire import [--force] [name...]  Copy tunnels from the WireGuard app
-  splitwire connect <tunnel> [--split|--vpn|--proxy]
+  splitwire connect <tunnel> [--split|--vpn] [--proxy]
                                         Connect a tunnel in the SplitWire service, as the app does:
                                         as the Split VPN when its Mode picks apps, as a VPN
-                                        otherwise, or the way a flag picks
-  splitwire disconnect <name>|--all     Disconnect a tunnel the service runs, or every one
+                                        otherwise, or the way a flag picks. --proxy alone runs it
+                                        as a proxy, or, while it runs as the Split VPN or a VPN,
+                                        serves its proxy beside it over the same connection
+  splitwire disconnect <name> [--proxy] | --all
+                                        Disconnect a tunnel the service runs, or every one;
+                                        --proxy stops only the proxy a Split VPN or VPN serves
   splitwire proxy <tunnel>              Run a tunnel as a local proxy in this console until Ctrl+C
   splitwire warp [name]                 Register a free Cloudflare WARP device as a new tunnel
   splitwire qr <image>|--clipboard|--screen [name]
@@ -605,13 +609,19 @@ func check(path string) error {
 
 // describe says how a manager tunnel runs.
 func describe(t ipc.Tunnel) string {
+	var s string
 	switch t.As {
 	case ipc.AsProxy:
 		return "proxy on " + t.Listen
 	case ipc.AsSplit:
-		return fmt.Sprintf("Split VPN, mode %s, %d apps", t.Mode, t.Apps)
+		s = fmt.Sprintf("Split VPN, mode %s, %d apps", t.Mode, t.Apps)
+	default:
+		s = "VPN"
 	}
-	return "VPN"
+	if t.Listen != "" {
+		s += ", proxy on " + t.Listen
+	}
+	return s
 }
 
 func apps(filter string) error {
@@ -732,16 +742,20 @@ func printTunnel(t ipc.Tunnel) {
 
 // connect brings a tunnel up in the SplitWire service, as the app's menu
 // does: as the Split VPN when its Mode picks apps and as a VPN otherwise,
-// or as the flag says. A proxy without a Proxy address gets one written to
-// its file first.
+// or as the flags say. --proxy alone runs it as a proxy, unless it already
+// runs as the Split VPN or a VPN, which then serves its proxy beside it;
+// with --split or --vpn it connects that way and serves the proxy too. A
+// tunnel without a Proxy address gets one written to its file first.
 func connect(args []string) error {
-	const usage = "usage: splitwire connect <tunnel> [--split|--vpn|--proxy]"
-	arg, as := "", ""
+	const usage = "usage: splitwire connect <tunnel> [--split|--vpn] [--proxy]"
+	arg, as, withProxy := "", "", false
 	for _, a := range args {
-		way := map[string]string{"--split": ipc.AsSplit, "--vpn": ipc.AsVPN, "--proxy": ipc.AsProxy}[a]
+		way := map[string]string{"--split": ipc.AsSplit, "--vpn": ipc.AsVPN}[a]
 		switch {
 		case way != "" && as == "":
 			as = way
+		case a == "--proxy" && !withProxy:
+			withProxy = true
 		case !strings.HasPrefix(a, "-") && arg == "":
 			arg = a
 		default:
@@ -758,7 +772,7 @@ func connect(args []string) error {
 	if err != nil {
 		return err
 	}
-	if as == ipc.AsProxy {
+	if withProxy {
 		if _, err := userconf.EnsureProxy(path); err != nil {
 			return err
 		}
@@ -772,17 +786,43 @@ func connect(args []string) error {
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := ipc.Dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	rep, err := conn.Call(ipc.Request{Op: ipc.OpStatus})
+	if err != nil {
+		return err
+	}
+	now := rep.Status.Find(c.WG.Name)
+	if withProxy && as == "" {
+		if now.Running() && ipc.Adapter(now.As) {
+			as = now.As
+		} else {
+			as = ipc.AsProxy
+		}
+	}
 	if as == "" {
 		as = ipc.AsVPN
 		if c.Mode != config.ModeFull {
 			as = ipc.AsSplit
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	rep, err := ipc.Call(ctx, ipc.Request{Op: ipc.OpUp, Name: c.WG.Name, As: as, Config: text})
-	if err != nil {
-		return err
+	// Adding the proxy to a tunnel already connected this way leaves the
+	// connection alone.
+	beside := withProxy && ipc.Adapter(as)
+	if !beside || !now.Running() || now.As != as || now.ConfigHash != ipc.ConfigHash(text) {
+		if rep, err = conn.Call(ipc.Request{Op: ipc.OpUp, Name: c.WG.Name, As: as, Config: text}); err != nil {
+			return err
+		}
+	}
+	if beside {
+		if rep, err = conn.Call(ipc.Request{Op: ipc.OpProxy, Name: c.WG.Name, Listen: c.Proxy.String()}); err != nil {
+			return err
+		}
 	}
 	if t := rep.Status.Find(c.WG.Name); t != nil {
 		printTunnel(*t)
@@ -792,8 +832,12 @@ func connect(args []string) error {
 
 // disconnect takes down a tunnel the SplitWire service runs, or every one.
 func disconnect(args []string) error {
-	const usage = "usage: splitwire disconnect <name> | --all"
-	if len(args) != 1 || (strings.HasPrefix(args[0], "-") && args[0] != "--all") {
+	const usage = "usage: splitwire disconnect <name> [--proxy] | --all"
+	proxyOnly := len(args) == 2 && args[1] == "--proxy"
+	if proxyOnly {
+		args = args[:1]
+	}
+	if len(args) != 1 || (strings.HasPrefix(args[0], "-") && (args[0] != "--all" || proxyOnly)) {
 		return errors.New(usage)
 	}
 	if !manager.Installed() {
@@ -815,8 +859,19 @@ func disconnect(args []string) error {
 		if err != nil {
 			return err
 		}
-		if rep.Status.Find(name) == nil {
+		t := rep.Status.Find(name)
+		if t == nil {
 			return fmt.Errorf("the SplitWire service runs no tunnel named %s", name)
+		}
+		if proxyOnly {
+			if t.As == ipc.AsProxy || t.Listen == "" {
+				return fmt.Errorf("%s serves no proxy beside a Split VPN or VPN", name)
+			}
+			if _, err := conn.Call(ipc.Request{Op: ipc.OpProxy, Name: name}); err != nil {
+				return err
+			}
+			fmt.Printf("Stopped %s's proxy; %s stays connected\n", name, name)
+			return nil
 		}
 	}
 	if _, err := conn.Call(ipc.Request{Op: ipc.OpDown, Name: name}); err != nil {
