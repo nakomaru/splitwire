@@ -11,12 +11,13 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strings"
+	"os"
 	"testing"
 	"time"
 
 	xproxy "golang.org/x/net/proxy"
 	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/conn/bindtest"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 	"golang.zx2c4.com/wireguard/windows/conf"
@@ -24,9 +25,18 @@ import (
 	"splitwire/internal/config"
 )
 
+// TestMain keeps every proxy tunnel in memory: a proxy started without server
+// gets a bind that reaches nothing.
+func TestMain(m *testing.M) {
+	newBind = func() conn.Bind { return bindtest.NewChannelBinds()[1] }
+	os.Exit(m.Run())
+}
+
 // server runs a WireGuard peer at 10.9.0.1 in user space, with an HTTP
 // server on port 80, a UDP echo on port 7, and on port 81 a server that
-// reads everything and never answers or closes.
+// reads everything and never answers or closes. Its tunnel and the next
+// proxy's are joined in memory; port is the endpoint port the proxy's bind
+// sends to the server through.
 func server(t *testing.T, clientPub *conf.Key) (pub *conf.Key, port int) {
 	t.Helper()
 	key, err := conf.NewPrivateKey()
@@ -37,7 +47,10 @@ func server(t *testing.T, clientPub *conf.Key) (pub *conf.Key, port int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev := device.NewDevice(tdev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "server: "))
+	binds := bindtest.NewChannelBinds()
+	newBind = func() conn.Bind { return binds[1] }
+	t.Cleanup(func() { newBind = func() conn.Bind { return bindtest.NewChannelBinds()[1] } })
+	dev := device.NewDevice(tdev, binds[0], device.NewLogger(device.LogLevelError, "server: "))
 	t.Cleanup(dev.Close)
 	err = dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=0\npublic_key=%s\nallowed_ip=10.9.0.2/32\n",
 		hex.EncodeToString(key[:]), hex.EncodeToString(clientPub[:])))
@@ -47,12 +60,9 @@ func server(t *testing.T, clientPub *conf.Key) (pub *conf.Key, port int) {
 	if err := dev.Up(); err != nil {
 		t.Fatal(err)
 	}
-	get, _ := dev.IpcGet()
-	for _, l := range strings.Split(get, "\n") {
-		if v, ok := strings.CutPrefix(l, "listen_port="); ok {
-			fmt.Sscan(v, &port)
-		}
-	}
+	// The proxy's bind sends to its first IPv4 target, ChannelEndpoint(2),
+	// which ParseEndpoint reads from the endpoint's port.
+	port = 2
 
 	ln, err := tnet.ListenTCPAddrPort(netip.MustParseAddrPort("10.9.0.1:80"))
 	if err != nil {

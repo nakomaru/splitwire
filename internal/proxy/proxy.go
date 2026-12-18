@@ -54,6 +54,11 @@ type Proxy struct {
 
 // Start brings the tunnel up and listens on c.Proxy. On failure it undoes
 // what it did.
+// newBind makes the UDP bind a proxy's own tunnel sends through: sockets on
+// every interface. Tests swap in an in-memory bind, so a test binary opens no
+// such socket and Windows Firewall never asks about it.
+var newBind = conn.NewDefaultBind
+
 func Start(c *config.Config) (*Proxy, error) {
 	if !c.Proxy.IsValid() {
 		return nil, errors.New("the configuration has no Proxy address")
@@ -137,7 +142,7 @@ func (p *Proxy) start() error {
 		return err
 	}
 	p.via = stack{tnet: tnet, dns: len(c.WG.Interface.DNS) > 0}
-	p.bind = conn.NewDefaultBind()
+	p.bind = newBind()
 	prefix := "Proxy " + c.WG.Name + ": "
 	p.dev = device.NewDevice(tdev, p.bind, &device.Logger{
 		Verbosef: device.DiscardLogf,
