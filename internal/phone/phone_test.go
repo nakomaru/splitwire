@@ -158,7 +158,7 @@ func TestPhone(t *testing.T) {
 
 	a := newApp(t)
 	a.order(Order{Op: "network", Servers: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, -1)
-	a.order(Order{Op: "settings", AllowLAN: true, Tunnels: []Tunnel{{"games", fmt.Sprintf(down, "include")}, {"bad", "nonsense"}}}, -1)
+	a.order(Order{Op: "settings", AllowLAN: true, Tunnels: []Tunnel{{"my games", fmt.Sprintf(down, "include")}, {"bad", "nonsense"}}}, -1)
 	p := a.plan()
 	if !slices.Equal(p.Apps, []string{"com.game"}) || len(p.Routes) != 2 || p.DNS != "198.18.53.1" {
 		t.Errorf("a tunnel for one app plans %+v", p)
@@ -188,8 +188,12 @@ func TestPhone(t *testing.T) {
 	if p = a.plan(); len(p.Routes) != 0 {
 		t.Errorf("without tunnels the plan is %+v", p)
 	}
+	a.order(Order{Op: "settings", Tunnels: []Tunnel{{"my games", fmt.Sprintf(down, "full")}, {"bad", "nonsense"}}}, -1)
 	for r := range a.reports {
-		if r.Op == "states" {
+		if r.Op == "states" && len(r.Tunnels) == 2 {
+			if r.Tunnels[0].Name != "bad" || r.Tunnels[0].State != "failed" || r.Tunnels[1].Name != "my games" {
+				t.Errorf("the tunnels are %+v", r.Tunnels)
+			}
 			break
 		}
 	}

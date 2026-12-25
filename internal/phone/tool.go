@@ -14,10 +14,10 @@ import (
 
 // Question is what the app asks about one configuration.
 type Question struct {
-	Op   string   `json:"op"` // check, edit, new
-	Name string   `json:"name,omitempty"`
-	Text string   `json:"text,omitempty"`
-	Mode string   `json:"mode,omitempty"`
+	Op   string `json:"op"` // check, edit, new, direct
+	Text string `json:"text,omitempty"`
+	Mode string `json:"mode,omitempty"`
+	// Apps are the split's entries, or those of Always direct.
 	Apps []string `json:"apps,omitempty"`
 }
 
@@ -58,6 +58,11 @@ func reply(q *Question) (a Answer) {
 	case "edit":
 		text = config.SetValue(text, "Mode", q.Mode, q.Mode == config.ModeFull.String())
 		text = config.SetApps(text, q.Apps)
+	case "direct":
+		if _, err := config.ParseDirect(q.Apps); err != nil {
+			a.Error = err.Error()
+		}
+		return a
 	case "new":
 		k := wgconf.NewPrivateKey()
 		a.Text = fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = \nDNS = \n\n[Peer]\nPublicKey = \nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = \n", k)
@@ -67,11 +72,7 @@ func reply(q *Question) (a Answer) {
 		return a
 	}
 	a.Text = text
-	name := q.Name
-	if name == "" {
-		name = "new"
-	}
-	c, err := config.Parse(text, name)
+	c, err := parse("", text)
 	if err != nil {
 		a.Error = err.Error()
 		return a

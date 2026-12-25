@@ -33,7 +33,8 @@ way.
 engine on`, runs tunnels in SplitWire itself instead of in the WireGuardNT
 and split tunnel drivers. Any number of Split VPNs then run at once, each
 with its own apps, and tunnels can use VLESS or AmneziaWG's disguise beside
-plain WireGuard; see [docs/engine.md](docs/engine.md).
+plain WireGuard; see [docs/engine.md](docs/engine.md). The same engine runs
+on [Android](docs/android.md) and on [OpenWrt routers](docs/openwrt.md).
 
 Traffic none of them takes goes out directly. Each tunnel connects straight
 to its own server, never through another tunnel.

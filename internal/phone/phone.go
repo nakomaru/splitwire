@@ -87,8 +87,11 @@ type State struct {
 	State string `json:"state"`
 	Error string `json:"error,omitempty"`
 	Since int64  `json:"since,omitempty"` // Unix milliseconds
-	Rx    uint64 `json:"rx,omitempty"`
-	Tx    uint64 `json:"tx,omitempty"`
+	// Seen is when the server last agreed to a key or a connection, in
+	// Unix milliseconds; 0 for never.
+	Seen int64  `json:"seen,omitempty"`
+	Rx   uint64 `json:"rx,omitempty"`
+	Tx   uint64 `json:"tx,omitempty"`
 }
 
 // Phone is the engine's side.
@@ -103,6 +106,11 @@ type Phone struct {
 	mu      sync.Mutex
 	serial  int
 	planned string
+	// next is the newest plan. While holding, as before the first settings
+	// and during a change of them, it waits, so that the app never takes
+	// the adapter down in between.
+	next    *Report
+	holding bool
 	asked   uint64
 	asks    map[uint64]chan []string
 	// include reports that every tunnel is for listed apps only, and apps
@@ -114,7 +122,7 @@ type Phone struct {
 
 // Serve runs the engine until the app closes c.
 func Serve(c *net.UnixConn) error {
-	p := &Phone{c: c, dev: link.NewSwitch(hub.DefaultMTU), asks: make(map[uint64]chan []string)}
+	p := &Phone{c: c, dev: link.NewSwitch(hub.DefaultMTU), asks: make(map[uint64]chan []string), holding: true}
 	// The system keeps the app's own sockets, and with them this
 	// process's, out of the VPN.
 	physical := hub.NewPhysical(nil)
@@ -244,6 +252,16 @@ func (p *Phone) obey(o *Order, fd int) {
 	}
 }
 
+// parse reads a configuration whose tunnel may have any name, which the
+// parser, for Windows, does not take.
+func parse(name, text string) (*config.Config, error) {
+	c, err := config.Parse(text, "tunnel")
+	if err == nil {
+		c.WG.Name = name
+	}
+	return c, err
+}
+
 func (p *Phone) set(o *Order) {
 	opts := hub.Options{KillSwitch: o.KillSwitch, AllowLAN: o.AllowLAN}
 	d, err := config.ParseDirect(o.Direct)
@@ -256,7 +274,7 @@ func (p *Phone) set(o *Order) {
 	var apps []string
 	include := true
 	for _, t := range o.Tunnels {
-		c, err := config.Parse(t.Text, t.Name)
+		c, err := parse(t.Name, t.Text)
 		if err != nil {
 			broken = append(broken, State{Name: t.Name, State: hub.StateFailed, Error: err.Error()})
 			continue
@@ -267,12 +285,17 @@ func (p *Phone) set(o *Order) {
 	}
 	slices.Sort(apps)
 	p.mu.Lock()
+	p.holding = true
 	p.include, p.apps, p.broken = include, slices.Compact(apps), broken
 	p.mu.Unlock()
 	if err := p.core.SetOptions(opts); err != nil {
 		log.Print(err)
 	}
 	p.runner.Set(want)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.holding = false
+	p.ask()
 }
 
 // apply asks the app for an adapter that follows the plan.
@@ -283,6 +306,19 @@ func (p *Phone) apply(plan *hub.Plan) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.next = &r
+	if !p.holding {
+		p.ask()
+	}
+	return nil
+}
+
+// ask sends the newest plan to the app, where it differs from the last.
+func (p *Phone) ask() {
+	if p.next == nil {
+		return
+	}
+	r := *p.next
 	if p.include && len(r.Routes) > 0 {
 		// The system itself keeps every other app out, at no cost.
 		r.Apps = p.apps
@@ -293,7 +329,6 @@ func (p *Phone) apply(plan *hub.Plan) error {
 		r.Serial = p.serial
 		p.report(&r)
 	}
-	return nil
 }
 
 func (p *Phone) report(r *Report) {
@@ -320,6 +355,9 @@ func (p *Phone) tell() {
 		for _, q := range s.Peers {
 			t.Rx += q.RxBytes
 			t.Tx += q.TxBytes
+			if !q.LastHandshake.IsZero() {
+				t.Seen = max(t.Seen, q.LastHandshake.UnixMilli())
+			}
 		}
 		all = append(all, t)
 	}

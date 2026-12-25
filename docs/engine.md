@@ -50,10 +50,13 @@ tests, wireguard-go, gVisor and Xray are the other end of the wire.
 | `internal/udpio` | UDP sockets that send and receive in batches |
 | `internal/vnet` | the engine: flow table, forwarding, DNS |
 | `internal/procs` | which program owns a connection, and who started it |
-| `internal/hub` | the engine on Windows: adapter setup, routes, DNS, firewall permits, tunnels from configurations |
+| `internal/wgconf` | reads WireGuard configurations |
+| `internal/hub` | the engine for a whole system: which routes and DNS a set of tunnels needs, connecting them again after a failure, and the setup of Windows |
+| `internal/router`, `cmd/splitwired` | the engine on a Linux router: network setup, devices in the place of apps; see [openwrt.md](openwrt.md) |
+| `internal/phone`, `cmd/splitwire-android` | the engine beside the Android app; see [android.md](android.md) |
 
-Every package but `internal/hub`, the Wintun device and the Windows app
-lookup builds and runs its tests on Linux.
+Every package but the Wintun device, the Windows app lookup and the
+Windows part of `internal/hub` builds and runs its tests on Linux.
 
 ## Using it
 
