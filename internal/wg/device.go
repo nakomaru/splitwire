@@ -207,6 +207,7 @@ func (d *Device) Rebind() error {
 	if d.closed {
 		return errors.New("wg: the device is closed")
 	}
+	var failed error
 	for i, old := range d.socks {
 		if old == nil {
 			continue
@@ -215,7 +216,9 @@ func (d *Device) Rebind() error {
 		old.Close()
 		s, err := d.cfg.Listen(i == 1, port)
 		if err != nil {
-			return err
+			// The closed socket stays, so that the next call tries again.
+			failed = errors.Join(failed, err)
+			continue
 		}
 		d.socks[i] = s
 		d.wg.Go(func() { d.receive(s) })
@@ -223,7 +226,7 @@ func (d *Device) Rebind() error {
 	for _, p := range d.peers {
 		go p.keepAlive()
 	}
-	return nil
+	return failed
 }
 
 // Port is the port the device listens on.

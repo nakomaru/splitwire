@@ -11,6 +11,8 @@ import (
 	"unicode"
 
 	"golang.zx2c4.com/wireguard/windows/conf"
+
+	"splitwire/internal/route"
 )
 
 // Details are a tunnel's WireGuard settings as the window edits them: text
@@ -433,7 +435,7 @@ var (
 		for _, h := range privateIPv4 {
 			var next []netip.Prefix
 			for _, p := range out {
-				next = append(next, Subtract(p, h)...)
+				next = append(next, route.Subtract(p, h)...)
 			}
 			out = next
 		}
