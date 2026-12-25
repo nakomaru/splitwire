@@ -14,9 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"golang.zx2c4.com/wireguard/windows/conf"
-
 	"splitwire/internal/config"
+	"splitwire/internal/wgconf"
 )
 
 const (
@@ -30,7 +29,7 @@ const (
 // Device is a registered WARP device.
 type Device struct {
 	ID, Token     string
-	PrivateKey    *conf.Key
+	PrivateKey    wgconf.Key
 	PeerPublicKey string
 	Endpoint      string
 	IPv4, IPv6    string
@@ -99,12 +98,9 @@ func call(ctx context.Context, method, path, token string, body any, out any) er
 // Register creates a free WARP device for a new key pair and turns WARP on
 // for it.
 func Register(ctx context.Context) (*Device, error) {
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		return nil, err
-	}
+	key := wgconf.NewPrivateKey()
 	var reg regResponse
-	err = call(ctx, http.MethodPost, "/reg", "", map[string]any{
+	err := call(ctx, http.MethodPost, "/reg", "", map[string]any{
 		"install_id": "",
 		"fcm_token":  "",
 		"tos":        time.Now().UTC().Format(time.RFC3339),

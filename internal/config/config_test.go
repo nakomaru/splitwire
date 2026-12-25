@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,7 @@ AllowedIPs = 0.0.0.0/0, ::/0
 `
 
 func TestParseInclude(t *testing.T) {
+	windowsOnly(t)
 	c, err := Parse(base+`
 [SplitWire]
 Mode = include  # comment
@@ -97,7 +99,14 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+func windowsOnly(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("App entries are files on Windows only")
+	}
+}
+
 func TestExpandGlobs(t *testing.T) {
+	windowsOnly(t)
 	dir := t.TempDir()
 	for _, n := range []string{"a.exe", "b.exe", "c.txt"} {
 		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o644); err != nil {
@@ -118,6 +127,7 @@ func TestExpandGlobs(t *testing.T) {
 }
 
 func TestWithExpandedApps(t *testing.T) {
+	windowsOnly(t)
 	c, err := Parse(base+"[SplitWire]\nMode = include\nApp = %SystemRoot%\\notepad.exe\n", "home")
 	if err != nil {
 		t.Fatal(err)

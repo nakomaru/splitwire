@@ -13,11 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/sys/windows"
-	"golang.zx2c4.com/wireguard/windows/conf"
-
 	"splitwire/internal/vless"
 	"splitwire/internal/wg"
+	"splitwire/internal/wgconf"
 )
 
 // Mode selects which traffic uses the tunnel.
@@ -62,7 +60,7 @@ func ParseProxy(v string) (netip.AddrPort, error) {
 
 // Config is a parsed tunnel configuration.
 type Config struct {
-	WG *conf.Config
+	WG *wgconf.Config
 
 	Mode Mode
 	// ModeSet reports that the text sets Mode. A Mode = full setting keeps
@@ -191,11 +189,10 @@ func Parse(text, name string) (*Config, error) {
 		}
 		c.WG = vl.common(c.VLESS, name)
 	} else {
-		quick, err := conf.FromWgQuick(strings.Join(wgLines, "\n"), name)
+		quick, err := wgconf.Parse(strings.Join(wgLines, "\n"), name)
 		if err != nil {
 			return nil, err
 		}
-		quick.DeduplicateNetworkEntries()
 		c.WG = quick
 	}
 	if c.Disguise != nil {
@@ -256,7 +253,7 @@ func (c *Config) validate() error {
 	return nil
 }
 
-func hasAddress(wg *conf.Config, v4 bool) bool {
+func hasAddress(wg *wgconf.Config, v4 bool) bool {
 	for _, a := range wg.Interface.Addresses {
 		if a.Addr().Is4() == v4 {
 			return true
@@ -316,22 +313,6 @@ func (c *Config) Scripts() []string {
 	return names
 }
 
-func expandEnv(s string) (string, error) {
-	src, err := windows.UTF16PtrFromString(s)
-	if err != nil {
-		return "", err
-	}
-	n, err := windows.ExpandEnvironmentStrings(src, nil, 0)
-	if err != nil {
-		return "", err
-	}
-	buf := make([]uint16, n)
-	if _, err := windows.ExpandEnvironmentStrings(src, &buf[0], n); err != nil {
-		return "", err
-	}
-	return windows.UTF16ToString(buf), nil
-}
-
 // ExpandApps expands environment variables and globs in App entries. Paths
 // without glob characters pass through even when the file does not exist
 // yet. Warnings report patterns that matched nothing.
@@ -353,29 +334,6 @@ func (c *Config) ExpandApps() (paths []string, warnings []string, err error) {
 		}
 	}
 	return paths, warnings, nil
-}
-
-// ExpandApp expands one App entry to the paths it names: itself with
-// environment variables expanded, or the files its glob matches.
-func ExpandApp(a string) ([]string, error) {
-	p, err := expandEnv(a)
-	if err != nil {
-		return nil, fmt.Errorf("App %s: %w", a, err)
-	}
-	if strings.Contains(p, "%") {
-		return nil, fmt.Errorf("App %s: undefined variable in %s", a, p)
-	}
-	if !filepath.IsAbs(p) {
-		return nil, fmt.Errorf("App %s: path must be absolute", a)
-	}
-	if !strings.ContainsAny(p, "*?[") {
-		return []string{filepath.Clean(p)}, nil
-	}
-	matches, err := filepath.Glob(p)
-	if err != nil {
-		return nil, fmt.Errorf("App %s: %w", a, err)
-	}
-	return matches, nil
 }
 
 // WithExpandedApps returns the configuration text with each App entry

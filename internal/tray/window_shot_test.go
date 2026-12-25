@@ -16,13 +16,13 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.zx2c4.com/wireguard/windows/conf"
 
 	"splitwire/internal/config"
 	"splitwire/internal/ipc"
 	"splitwire/internal/settings"
 	"splitwire/internal/stats"
 	"splitwire/internal/userconf"
+	"splitwire/internal/wgconf"
 )
 
 var (
@@ -45,10 +45,7 @@ func TestWindowShots(t *testing.T) {
 	useManifest(t)
 	userconf.UseDir(t.TempDir())
 	key := func() string {
-		k, err := conf.NewPrivateKey()
-		if err != nil {
-			t.Fatal(err)
-		}
+		k := wgconf.NewPrivateKey()
 		return k.String()
 	}
 	write := func(name, splitwire string) {

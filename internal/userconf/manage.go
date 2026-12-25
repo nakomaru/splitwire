@@ -8,15 +8,15 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.zx2c4.com/wireguard/windows/conf"
 
 	"splitwire/internal/config"
+	"splitwire/internal/wgconf"
 )
 
 // ValidName reports why name cannot name a tunnel, or nil. Names follow
 // the WireGuard app's rules, so tunnels move between the two.
 func ValidName(name string) error {
-	if !conf.TunnelNameIsValid(name) {
+	if !wgconf.ValidName(name) {
 		return fmt.Errorf("a tunnel name has 1 to 32 letters, digits and the characters _ = + . -")
 	}
 	return nil
@@ -77,10 +77,7 @@ func Recycle(name string) error {
 // NewEmpty creates a tunnel with a fresh private key and the example
 // [SplitWire] section, to fill in with a peer.
 func NewEmpty() (string, error) {
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		return "", err
-	}
+	key := wgconf.NewPrivateKey()
 	text := "[Interface]\nPrivateKey = " + key.String() + "\n# Address = \n# DNS = \n\n" +
 		"# [Peer]\n# PublicKey = \n# AllowedIPs = 0.0.0.0/0, ::/0\n# Endpoint = \n\n" + config.ExampleSection
 	return CreateNew("tunnel", text)

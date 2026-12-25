@@ -13,12 +13,12 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.zx2c4.com/wireguard/windows/conf"
 
 	"splitwire/internal/config"
 	"splitwire/internal/ipc"
 	"splitwire/internal/pmtu"
 	"splitwire/internal/stats"
+	"splitwire/internal/wgconf"
 )
 
 // The Details tab edits the tunnel's WireGuard settings, those of its
@@ -419,7 +419,7 @@ func (w *window) checkDetails() {
 	}
 
 	pub := "Enter a valid private key."
-	if k, err := conf.NewPrivateKeyFromString(strings.TrimSpace(d.draft.PrivateKey)); err == nil {
+	if k, err := wgconf.ParseKey(strings.TrimSpace(d.draft.PrivateKey)); err == nil {
 		pub = k.Public().String()
 	}
 	f.setText(d.pub, pub)
@@ -621,11 +621,7 @@ func (w *window) newPrivateKey() {
 		windows.MB_YESNO|windows.MB_ICONWARNING|windows.MB_DEFBUTTON2) != idYes {
 		return
 	}
-	k, err := conf.NewPrivateKey()
-	if err != nil {
-		messageBox(w.f.hwnd, "Could not generate a key:\n\n"+err.Error(), windows.MB_ICONERROR)
-		return
-	}
+	k := wgconf.NewPrivateKey()
 	w.setField(w.det.priv, k.String())
 }
 
@@ -641,11 +637,7 @@ func (w *window) newPresharedKey() {
 		windows.MB_YESNO|windows.MB_ICONWARNING|windows.MB_DEFBUTTON2) != idYes {
 		return
 	}
-	k, err := conf.NewPresharedKey()
-	if err != nil {
-		messageBox(w.f.hwnd, "Could not generate a key:\n\n"+err.Error(), windows.MB_ICONERROR)
-		return
-	}
+	k := wgconf.NewPresharedKey()
 	w.setField(d.psk, k.String())
 }
 

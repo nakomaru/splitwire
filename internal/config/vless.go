@@ -6,10 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"golang.zx2c4.com/wireguard/windows/conf"
-
 	"splitwire/internal/vless"
 	"splitwire/internal/wg"
+	"splitwire/internal/wgconf"
 )
 
 // isDisguise reports whether key is one of AmneziaWG's own settings.
@@ -64,16 +63,16 @@ var defaultRanges = []netip.Prefix{netip.PrefixFrom(netip.IPv4Unspecified(), 0),
 
 // common fills in what the rest of SplitWire reads from a WireGuard
 // configuration.
-func (v *vlessLines) common(s *vless.Settings, name string) *conf.Config {
+func (v *vlessLines) common(s *vless.Settings, name string) *wgconf.Config {
 	if len(v.dns) == 0 {
 		v.dns = defaultDNS
 	}
 	if len(v.ranges) == 0 {
 		v.ranges = defaultRanges
 	}
-	return &conf.Config{
+	return &wgconf.Config{
 		Name:      name,
-		Interface: conf.Interface{DNS: v.dns, DNSSearch: v.domains},
-		Peers:     []conf.Peer{{AllowedIPs: v.ranges, Endpoint: conf.Endpoint{Host: s.Host, Port: s.Port}}},
+		Interface: wgconf.Interface{DNS: v.dns, DNSSearch: v.domains},
+		Peers:     []wgconf.Peer{{AllowedIPs: v.ranges, Endpoint: wgconf.Endpoint{Host: s.Host, Port: s.Port}}},
 	}
 }

@@ -19,20 +19,17 @@ import (
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
-	"golang.zx2c4.com/wireguard/windows/conf"
 
 	"splitwire/internal/config"
+	"splitwire/internal/wgconf"
 )
 
 // server runs a WireGuard peer at 10.9.0.1 in user space, with an HTTP
 // server on port 80, a UDP echo on port 7, and on port 81 a server that
 // reads everything and never answers or closes.
-func server(t *testing.T, clientPub *conf.Key) (pub *conf.Key, port int) {
+func server(t *testing.T, clientPub wgconf.Key) (pub wgconf.Key, port int) {
 	t.Helper()
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	tdev, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil, 1420)
 	if err != nil {
 		t.Fatal(err)
@@ -105,10 +102,7 @@ func freePort(t *testing.T) int {
 }
 
 func start(t *testing.T) *Proxy {
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	srvPub, srvPort := server(t, key.Public())
 	text := fmt.Sprintf(`[Interface]
 PrivateKey = %s
@@ -351,10 +345,7 @@ func TestStartFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	text := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.2/32\n\n[Peer]\nPublicKey = %s\n"+
 		"Endpoint = 127.0.0.1:9\nAllowedIPs = 0.0.0.0/0\n\n[SplitWire]\nProxy = %s\n",
 		key, key.Public(), taken.Addr())

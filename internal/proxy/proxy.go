@@ -146,7 +146,7 @@ func (p *Proxy) start() error {
 	if mtu == 0 {
 		mtu = DefaultMTU
 	}
-	if err := c.WG.ResolveEndpoints(); err != nil {
+	if err := netcfg.ResolveEndpoints(c.WG); err != nil {
 		return err
 	}
 	var endpoints []netip.AddrPort

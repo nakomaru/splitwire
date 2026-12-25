@@ -11,9 +11,9 @@ import (
 	"time"
 
 	xproxy "golang.org/x/net/proxy"
-	"golang.zx2c4.com/wireguard/windows/conf"
 
 	"splitwire/internal/config"
+	"splitwire/internal/wgconf"
 )
 
 // loopbackIndex is the loopback interface's index, which stands in for a
@@ -60,10 +60,7 @@ func TestStartOn(t *testing.T) {
 		}
 	}()
 
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	text := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 127.0.0.1/32\n\n[Peer]\nPublicKey = %s\n"+
 		"AllowedIPs = 0.0.0.0/0\n\n[SplitWire]\nProxy = %d\n", key, key.Public(), freePort(t))
 	c, err := config.Parse(text, "adapter")
@@ -141,10 +138,7 @@ func TestStartOnMissingInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer web.Close()
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	text := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 127.0.0.1/32\n\n[Peer]\nPublicKey = %s\n"+
 		"AllowedIPs = 0.0.0.0/0\n\n[SplitWire]\nProxy = %d\n", key, key.Public(), freePort(t))
 	c, err := config.Parse(text, "gone")

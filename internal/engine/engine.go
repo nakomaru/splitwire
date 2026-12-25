@@ -251,7 +251,7 @@ func (t *Tunnel) up(ctx context.Context, direct []netip.Prefix) error {
 	}
 
 	log.Println("Resolving endpoints")
-	if err := c.WG.ResolveEndpoints(); err != nil {
+	if err := netcfg.ResolveEndpoints(c.WG); err != nil {
 		return err
 	}
 	endpoints, err := peerEndpoints(c)
@@ -295,7 +295,7 @@ func (t *Tunnel) up(ctx context.Context, direct []netip.Prefix) error {
 	}
 
 	log.Println("Setting interface configuration")
-	if err := t.adapter.SetConfiguration(c.WG.ToDriverConfiguration()); err != nil {
+	if err := t.adapter.SetConfiguration(driverConfig(c.WG).ToDriverConfiguration()); err != nil {
 		return fmt.Errorf("configure adapter: %w", err)
 	}
 	if err := t.adapter.SetAdapterState(driver.AdapterStateUp); err != nil {
