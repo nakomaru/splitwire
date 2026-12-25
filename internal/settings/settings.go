@@ -29,6 +29,11 @@ type Settings struct {
 	// StrictDNS blocks DNS servers other than the running tunnels' while
 	// any tunnel sets DNS servers.
 	StrictDNS bool
+	// OwnEngine runs WireGuard tunnels on SplitWire's own engine instead of
+	// the WireGuardNT and split tunnel drivers, which lets any number of
+	// Split VPNs run at once. Tunnels that the drivers cannot run use the
+	// engine either way.
+	OwnEngine bool `json:",omitempty"`
 	// Direct is the Always direct list: address ranges, addresses and host
 	// names whose traffic leaves through the physical link, outside every
 	// tunnel except for the apps an include mode Split VPN carries.

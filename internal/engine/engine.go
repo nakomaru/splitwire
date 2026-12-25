@@ -100,6 +100,52 @@ func applyBlockerLocked() error {
 	return nil
 }
 
+// Hold counts a tunnel that SplitWire's own engine runs among those the
+// kill switch and DNS restriction follow, until release is called.
+func Hold(c *config.Config) (release func(), err error) {
+	t := &Tunnel{cfg: c}
+	if err := firewall.EnsureSublayers(); err != nil {
+		return nil, fmt.Errorf("register firewall sublayers: %w", err)
+	}
+	drop := func() {
+		shared.mu.Lock()
+		delete(shared.active, t)
+		if err := applyBlockerLocked(); err != nil {
+			log.Printf("Warning: %v", err)
+		}
+		shared.mu.Unlock()
+		dropLive()
+	}
+	shared.mu.Lock()
+	shared.live++
+	shared.active[t] = true
+	err = applyBlockerLocked()
+	shared.mu.Unlock()
+	if err != nil {
+		drop()
+		return nil, err
+	}
+	return drop, nil
+}
+
+// dropLive notes that a tunnel is gone. The last one takes the firewall
+// sublayers along.
+func dropLive() {
+	shared.mu.Lock()
+	shared.live--
+	last := shared.live == 0
+	if last {
+		shared.blocker.Close()
+		shared.blocker, shared.applied = nil, firewall.Options{}
+	}
+	shared.mu.Unlock()
+	if last {
+		if err := firewall.RemoveSublayersIfIdle(); err != nil {
+			log.Printf("Warning: remove firewall sublayers: %v", err)
+		}
+	}
+}
+
 func onOff(b bool) string {
 	if b {
 		return "on"
@@ -513,19 +559,7 @@ func (t *Tunnel) Down() {
 		t.releaseEndpoints = nil
 	}
 	if t.mutex != 0 {
-		shared.mu.Lock()
-		shared.live--
-		last := shared.live == 0
-		if last {
-			shared.blocker.Close()
-			shared.blocker, shared.applied = nil, firewall.Options{}
-		}
-		shared.mu.Unlock()
-		if last {
-			if err := firewall.RemoveSublayersIfIdle(); err != nil {
-				log.Printf("Warning: remove firewall sublayers: %v", err)
-			}
-		}
+		dropLive()
 		windows.ReleaseMutex(t.mutex)
 		windows.CloseHandle(t.mutex)
 		t.mutex = 0

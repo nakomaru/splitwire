@@ -317,8 +317,8 @@ func permitProcess(session uintptr, baseObjects *baseObjects, weight uint8, path
 
 // PermitEngine lets the engine through the kill switch and the DNS
 // restriction: what apps send into its adapter, their queries to its DNS
-// server, and all that the program at path sends itself. EnsureSublayers
-// must run first.
+// server, and all that the program at path sends itself. adapterLUID is zero
+// without an adapter. EnsureSublayers must run first.
 func PermitEngine(adapterLUID uint64, dns []netip.Addr, path string) (*Permits, error) {
 	session, err := openSession(cFWPM_SESSION_FLAG_DYNAMIC, "splitwire engine permits")
 	if err != nil {
@@ -326,8 +326,10 @@ func PermitEngine(adapterLUID uint64, dns []netip.Addr, path string) (*Permits, 
 	}
 	base := &baseObjects{provider: ProviderKey, filters: BaselineKey, dns: DNSKey}
 	err = runTransaction(session, func(session uintptr) error {
-		if err := permitTunInterface(session, base, 12, adapterLUID); err != nil {
-			return err
+		if adapterLUID != 0 {
+			if err := permitTunInterface(session, base, 12, adapterLUID); err != nil {
+				return err
+			}
 		}
 		if err := permitProcess(session, base, 15, path); err != nil {
 			return err

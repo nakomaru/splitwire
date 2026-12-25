@@ -6,6 +6,10 @@ tunnel, or nowhere. Any number of tunnels split at once, and a tunnel can
 speak any protocol, because the decision and the protocol both live in the
 SplitWire process instead of in a driver.
 
+What needs no decision stays out of the adapter. With only VPNs connected,
+the routes send in their ranges and nothing else. A Split VPN needs every
+app's traffic, so while one runs, direct connections pass through too.
+
 ```
  apps ── adapter ── packets ── flow table ──┬── packet tunnel (WireGuard)
                                 │           ├── TCP and UDP ends ── stream tunnel (VLESS)
@@ -44,10 +48,48 @@ tests, wireguard-go, gVisor and Xray are the other end of the wire.
 | `internal/tls13` | a TLS 1.3 client that looks like Chrome's |
 | `internal/reality`, `internal/vless` | VLESS over REALITY or TLS |
 | `internal/udpio` | UDP sockets that send and receive in batches |
-| `internal/vnet` | the engine: flow table and forwarding |
+| `internal/vnet` | the engine: flow table, forwarding, DNS |
+| `internal/procs` | which program owns a connection, and who started it |
+| `internal/hub` | the engine on Windows: adapter setup, routes, DNS, firewall permits, tunnels from configurations |
 
-Every package but the Wintun device and the Windows app lookup builds and
-runs its tests on Linux.
+Every package but `internal/hub`, the Wintun device and the Windows app
+lookup builds and runs its tests on Linux.
+
+## Using it
+
+`splitwire settings engine on` runs WireGuard tunnels on the engine from the
+next time they connect. VLESS tunnels and WireGuard tunnels with AmneziaWG's
+settings always use it, because the drivers cannot run them. Once one tunnel
+uses the engine, every tunnel that connects joins it: two adapters that both
+carry everything would compete for the default route.
+
+A tunnel to a VLESS server is a `.conf` file with a `[VLESS]` section in
+place of `[Interface]` and `[Peer]`:
+
+```
+[VLESS]
+Link = vless://...
+
+[SplitWire]
+Mode = include
+App = C:\Games\game.exe
+```
+
+| Key | Meaning |
+|---|---|
+| `Link` | a `vless://` link, which sets the ones below at once |
+| `Server` | host and port |
+| `ID` | the user's UUID |
+| `Flow` | `xtls-rprx-vision` or `none` |
+| `Security` | `reality` or `tls`; `reality` when there is a `PublicKey` |
+| `ServerName` | the website whose name the connection shows |
+| `PublicKey`, `ShortID`, `SignatureKey` | REALITY's keys; the last is ML-DSA-65 |
+| `ALPN` | protocols to offer over TLS |
+| `QUIC` | `on` lets apps use UDP port 443 |
+| `DNS`, `AllowedIPs` | as in `[Interface]` and `[Peer]`; by default 1.1.1.1 and 1.0.0.1, and every address |
+
+AmneziaWG's `Jc`, `Jmin`, `Jmax`, `S1` to `S4` and `H1` to `H4` go into
+`[Interface]`, as in its own files.
 
 ## Two kinds of tunnel
 
@@ -79,7 +121,9 @@ flows, and ends the flows whose outbound is gone.
 ## Apps
 
 The engine asks Windows which process owns a flow's local port. A rule
-matches the process or any of its ancestors, so a launcher covers its games.
+matches the process or any of its ancestors, so a launcher covers its games,
+also after it has closed. The engine looks at the running processes once a
+second, so it misses a launcher that lives shorter than that.
 
 Most DNS queries come from the Windows DNS service on behalf of other
 processes, so rules cannot tell apps apart by them. The engine answers DNS
@@ -91,10 +135,13 @@ Rules are tried in order, and the first match wins:
 
 1. An include tunnel's apps go through that tunnel. Any number of tunnels
    include apps, each its own. Private addresses go direct when the local
-   network is allowed.
+   network is allowed. Ranges other than the default route are for every
+   app, as rule 3 has them.
 2. Always direct destinations go direct.
 3. Of the VPNs, and the exclude tunnels whose list lacks the app, the one
-   with the most specific range for the destination takes it.
+   with the most specific range for the destination takes it. Between equal
+   ranges an exclude tunnel comes before a VPN, which gets the apps that it
+   leaves out.
 4. Everything else goes direct.
 
 ## Leaving the engine
@@ -130,8 +177,20 @@ implementation, and a benchmark:
 `go test ./internal/...` runs the first ones, and `go test` in `oracle` the
 others.
 
+`tools/enginecheck` tries the engine on a real adapter of a Windows PC, with
+addresses that are set aside for documentation, and measures its speed. It
+needs administrator rights:
+
+```
+go run ./tools/enginecheck -dir <folder for wintun.dll> -internet
+```
+
 ## Limits
 
+- An app that binds its sockets to the physical network's address or
+  interface goes around the adapter, and so around its tunnel. The kill
+  switch stops that while a VPN carries every address, and not beside
+  include tunnels alone.
 - A VLESS server does not say whether it reached a destination. An app sees
   its connection open and then break where it would see a refusal.
 - Through VLESS, apps reach UDP port 443 only when the tunnel allows QUIC.

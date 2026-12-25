@@ -3,7 +3,11 @@ package wg
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	mrand "math/rand/v2"
+	"strconv"
+	"strings"
 )
 
 // Range is a span of values, ends included.
@@ -92,4 +96,74 @@ func (d *Disguise) prelude() [][]byte {
 		out = append(out, b)
 	}
 	return out
+}
+
+// DisguiseKeys lists the settings that Disguise.Set takes, by the names
+// AmneziaWG gives them.
+var DisguiseKeys = []string{"Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4"}
+
+// Set reads one setting of AmneziaWG's configuration files.
+func (d *Disguise) Set(key, val string) error {
+	number := func(s string, most uint64) (uint64, error) {
+		n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 32)
+		if err != nil || n > most {
+			return 0, fmt.Errorf("%s must be a number up to %d, not %q", key, most, val)
+		}
+		return n, nil
+	}
+	k := strings.ToLower(key)
+	switch {
+	case k == "jc" || k == "jmin" || k == "jmax":
+		most := uint64(1280)
+		if k == "jc" {
+			most = 128
+		}
+		n, err := number(val, most)
+		if err != nil {
+			return err
+		}
+		*map[string]*int{"jc": &d.Junk, "jmin": &d.JunkMin, "jmax": &d.JunkMax}[k] = int(n)
+	case len(k) == 2 && k[0] == 's' && k[1] >= '1' && k[1] <= '4':
+		n, err := number(val, 1280)
+		if err != nil {
+			return err
+		}
+		d.Padding[k[1]-'1'] = int(n)
+	case len(k) == 2 && k[0] == 'h' && k[1] >= '1' && k[1] <= '4':
+		from, to, isRange := strings.Cut(val, "-")
+		if !isRange {
+			to = from
+		}
+		a, err := number(from, 1<<32-1)
+		if err != nil {
+			return err
+		}
+		b, err := number(to, 1<<32-1)
+		if err != nil {
+			return err
+		}
+		if b < a {
+			return fmt.Errorf("%s ends before it starts: %s", key, val)
+		}
+		d.Types[k[1]-'1'] = Range{uint32(a), uint32(b)}
+	default:
+		return fmt.Errorf("unknown disguise setting %q", key)
+	}
+	return nil
+}
+
+// Check reports settings that do not fit together.
+func (d Disguise) Check() error {
+	d.fill()
+	for i, a := range d.Types {
+		for j, b := range d.Types[:i] {
+			if a.From <= b.To && b.From <= a.To {
+				return fmt.Errorf("H%d and H%d overlap", j+1, i+1)
+			}
+		}
+	}
+	if d.JunkMax < d.JunkMin {
+		return errors.New("Jmax is less than Jmin")
+	}
+	return nil
 }

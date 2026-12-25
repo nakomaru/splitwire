@@ -126,7 +126,7 @@ Proxy = %d
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := Start(c)
+	p, err := Start(c, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestStartFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, err := Start(c); err == nil {
+	if p, err := Start(c, false); err == nil {
 		p.Close()
 		t.Fatal("started on a port in use")
 	}

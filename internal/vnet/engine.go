@@ -162,6 +162,15 @@ func (e *Engine) Remove(name string) {
 	}
 }
 
+// Streams opens connections through a tunnel for the engine's owner, or
+// returns nil when there is no such tunnel.
+func (e *Engine) Streams(name string) tunnel.Streams {
+	if o := e.outbound(name); o != nil {
+		return o.dialer()
+	}
+	return nil
+}
+
 func (e *Engine) outbound(name string) *outbound {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

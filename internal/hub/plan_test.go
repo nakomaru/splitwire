@@ -27,6 +27,8 @@ func TestPlan(t *testing.T) {
 	full := Tunnel{Name: "full", Ranges: prefixes("0.0.0.0/0"), DNS: addrs("10.64.0.1")}
 	office := Tunnel{Name: "office", Ranges: prefixes("10.9.0.0/16"), DNS: addrs("10.9.0.1"), Domains: []string{"office.example"}}
 	game := Tunnel{Name: "game", Split: route.Include, Apps: []string{`C:\game.exe`}, Ranges: prefixes("0.0.0.0/0", "::/0"), DNS: addrs("10.5.0.1")}
+	home := Tunnel{Name: "home", Split: route.Include, Apps: []string{`C:\tv.exe`}, Ranges: prefixes("0.0.0.0/0", "10.7.0.0/16")}
+	rest := Tunnel{Name: "rest", Split: route.Exclude, Apps: []string{`C:\left.exe`}, Ranges: prefixes("0.0.0.0/0")}
 	bare := Tunnel{Name: "bare", Ranges: prefixes("10.8.0.0/16")}
 	direct := prefixes("203.0.113.0/24")
 	for _, test := range []struct {
@@ -47,6 +49,10 @@ func TestPlan(t *testing.T) {
 			map[[2]string]string{{`C:\game.exe`, "203.0.113.5"}: "game", {"", "203.0.113.5"}: route.Direct, {"", "1.1.1.1"}: route.Direct, {`C:\game.exe`, "2001:db8::1"}: "game"}},
 		{"all", []Tunnel{game, office, full}, 2, map[string]string{"office.example": "office", "": "full"},
 			map[[2]string]string{{`C:\game.exe`, "1.1.1.1"}: "game", {"", "1.1.1.1"}: "full", {"", "203.0.113.5"}: route.Direct}},
+		{"include with a range", []Tunnel{home}, 2, nil,
+			map[[2]string]string{{`C:\tv.exe`, "1.1.1.1"}: "home", {"", "10.7.0.1"}: "home", {"", "1.1.1.1"}: route.Direct}},
+		{"exclude beside a VPN", []Tunnel{full, rest}, 25, map[string]string{"": "full"},
+			map[[2]string]string{{`C:\left.exe`, "1.1.1.1"}: "full", {"", "1.1.1.1"}: "rest"}},
 	} {
 		p := makePlan(test.tunnels, Options{KillSwitch: true, AllowLAN: true, Direct: direct}, lan)
 		if len(p.routes) != test.routes {

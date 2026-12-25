@@ -66,9 +66,28 @@ func makePlan(tunnels []Tunnel, o Options, servers []netip.Addr) plan {
 	p.policy = route.Policy{Direct: o.Direct, LocalDirect: true, Strict: o.KillSwitch}
 	everything, include, full := false, false, false
 	var ranges []netip.Prefix
+	// Between tunnels with the same range, one that leaves apps out comes
+	// first: the apps it leaves out then go to the other.
+	tunnels = slices.Clone(tunnels)
+	slices.SortStableFunc(tunnels, func(a, b Tunnel) int {
+		rank := func(t Tunnel) int {
+			if t.Split == route.Exclude {
+				return 0
+			}
+			return 1
+		}
+		return rank(a) - rank(b)
+	})
 	for i := range tunnels {
 		t := &tunnels[i]
 		p.policy.Tunnels = append(p.policy.Tunnels, route.Tunnel{Name: t.Name, Split: t.Split, Apps: route.NewApps(t.Apps), Ranges: t.Ranges, Hosts: t.Hosts})
+		if t.Split == route.Include {
+			// Only the default route is for the listed apps alone. Ranges
+			// such as a home network's are for everyone.
+			if own := slices.DeleteFunc(slices.Clone(t.Ranges), func(p netip.Prefix) bool { return p.Bits() <= 1 }); len(own) > 0 {
+				p.policy.Tunnels = append(p.policy.Tunnels, route.Tunnel{Name: t.Name, Ranges: own})
+			}
+		}
 		switch {
 		case t.Split == route.Include:
 			include, everything = true, true

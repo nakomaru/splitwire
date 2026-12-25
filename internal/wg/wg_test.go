@@ -337,3 +337,24 @@ func BenchmarkWireGuardGo(b *testing.B) {
 		}
 	}, &arrived)
 }
+
+func TestDisguiseSettings(t *testing.T) {
+	var d Disguise
+	for k, v := range map[string]string{"Jc": "4", "Jmin": "40", "Jmax": "70", "S1": "15", "S4": "12", "H1": "100-2000", "H4": "4294967295"} {
+		if err := d.Set(k, v); err != nil {
+			t.Error(err)
+		}
+	}
+	if d.Junk != 4 || d.Padding != [4]int{15, 0, 0, 12} || d.Types[0] != (Range{100, 2000}) || d.Check() != nil {
+		t.Errorf("%+v, %v", d, d.Check())
+	}
+	for k, v := range map[string]string{"Jc": "-1", "S5": "1", "H1": "5-2", "H2": "x", "S1": "70000"} {
+		if d.Set(k, v) == nil {
+			t.Errorf("%s = %s was taken", k, v)
+		}
+	}
+	d.Types[1] = Range{1500, 1600}
+	if d.Check() == nil {
+		t.Error("overlapping types were taken")
+	}
+}

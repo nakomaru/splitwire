@@ -518,7 +518,9 @@ func runProxy(path string) error {
 		return err
 	}
 	warnScripts(c)
-	p, err := proxy.Start(c)
+	// Only administrators can read the settings.
+	set, err := settings.Load()
+	p, err := proxy.Start(c, err == nil && set.OwnEngine)
 	if err != nil {
 		return err
 	}
@@ -1126,12 +1128,13 @@ var switches = []struct {
 	{"killswitch", "Kill switch", func(s *settings.Settings) *bool { return &s.KillSwitch }},
 	{"allowlan", "Allow the local network", func(s *settings.Settings) *bool { return &s.AllowLAN }},
 	{"strictdns", "Use only the tunnels' DNS servers", func(s *settings.Settings) *bool { return &s.StrictDNS }},
+	{"engine", "Run tunnels on SplitWire's engine", func(s *settings.Settings) *bool { return &s.OwnEngine }},
 }
 
 // settingsCmd lists the machine-wide settings, or changes them through the
 // service from pairs of a name and on or off.
 func settingsCmd(args []string) error {
-	const usage = "usage: splitwire settings [killswitch|allowlan|strictdns on|off]..."
+	const usage = "usage: splitwire settings [killswitch|allowlan|strictdns|engine on|off]..."
 	if len(args)%2 != 0 {
 		return errors.New(usage)
 	}
@@ -1167,6 +1170,9 @@ func settingsCmd(args []string) error {
 		note := ""
 		if sw.name == "allowlan" && !s.KillSwitch {
 			note = "; applies while the kill switch is on"
+		}
+		if sw.name == "engine" {
+			note = "; applies when a tunnel connects"
 		}
 		fmt.Printf("%-34s %-3s  (%s%s)\n", sw.label, state[*sw.field(&s)], sw.name, note)
 	}

@@ -107,6 +107,9 @@ func (p *Physical) Resolver() *net.Resolver {
 	}}
 }
 
+// DefaultMTU is the adapter's largest packet, that of an ordinary network.
+const DefaultMTU = 1500
+
 // Hub is the running engine with its adapter.
 type Hub struct {
 	Physical *Physical
@@ -125,6 +128,7 @@ type Hub struct {
 	tunnels []member
 	applied []netip.Prefix
 	dnsOn   bool
+	closed  bool
 }
 
 type member struct {
@@ -217,26 +221,8 @@ func (h *Hub) configure(f winipcfg.AddressFamily, mtu int) error {
 
 // moved follows the physical network.
 func (h *Hub) moved(p netcfg.Physical) {
-	h.Physical.index[0].Store(p.V4.Index)
-	h.Physical.index[1].Store(p.V6.Index)
-	var servers []netip.Addr
-	for _, l := range []netcfg.Link{p.V4, p.V6} {
-		if l.LUID == 0 {
-			continue
-		}
-		s, err := l.LUID.DNS()
-		if err != nil {
-			continue
-		}
-		for _, a := range s {
-			// Windows lists these when an adapter has no IPv6 servers.
-			if a = a.Unmap(); !slices.Contains(servers, a) && !strings.HasPrefix(a.String(), "fec0:0:0:ffff::") {
-				servers = append(servers, a.WithZone(""))
-			}
-		}
-	}
-	h.Physical.servers.Store(&servers)
-	log.Printf("Engine: physical interfaces %d and %d, DNS servers %v", p.V4.Index, p.V6.Index, servers)
+	h.Physical.follow(p)
+	log.Printf("Engine: physical interfaces %d and %d, DNS servers %v", p.V4.Index, p.V6.Index, *h.Physical.servers.Load())
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, m := range h.tunnels {
@@ -264,6 +250,9 @@ func (h *Hub) AddStreams(t Tunnel, c tunnel.Streams) error {
 func (h *Hub) add(m member, enter func() error) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed {
+		return errors.New("the engine has stopped")
+	}
 	if err := enter(); err != nil {
 		return err
 	}
@@ -273,6 +262,13 @@ func (h *Hub) add(m member, enter func() error) error {
 		return err
 	}
 	return nil
+}
+
+// Len counts the tunnels.
+func (h *Hub) Len() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.tunnels)
 }
 
 // Remove takes a tunnel out and closes it.
@@ -354,6 +350,7 @@ func (h *Hub) Close() {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closed = true
 	if h.engine != nil {
 		h.engine.Close()
 	} else {

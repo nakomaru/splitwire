@@ -29,6 +29,12 @@ that tunnel connects as the Split VPN or a VPN, until you turn Proxy off.
 A proxy that switches to the Split VPN or a VPN keeps serving, the same
 way.
 
+`splitwire settings engine on` runs tunnels on SplitWire's own engine
+instead of the WireGuardNT and split tunnel drivers. Any number of Split VPNs
+then run at once, each with its own apps, and tunnels can use VLESS or
+AmneziaWG's disguise beside plain WireGuard; see
+[docs/engine.md](docs/engine.md).
+
 Traffic none of them takes goes out directly. Each tunnel connects straight
 to its own server, never through another tunnel.
 
