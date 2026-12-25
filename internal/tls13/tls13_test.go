@@ -442,3 +442,37 @@ func BenchmarkConn(b *testing.B) {
 		})
 	}
 }
+
+// Empty records, which REALITY servers send in the place of tickets, leave
+// the records behind them alone.
+func TestEmptyRecords(t *testing.T) {
+	near, far := net.Pipe()
+	defer near.Close()
+	s := suiteOf(aes128GCM)
+	secret := make([]byte, s.hash().Size())
+	var out half
+	out.set(s, secret)
+	c := &Conn{Conn: near}
+	c.in.set(s, secret)
+
+	long := bytes.Repeat([]byte("0123456789abcdef"), 500)
+	first := out.seal(nil, typeApplication, make([]byte, 300))
+	first = append(first, out.seal(nil, 0, append([]byte{typeApplication}, make([]byte, 50)...))...)
+	second := out.seal(nil, typeApplication, []byte("abc"))
+	second = append(second, out.seal(nil, typeApplication, long)...)
+	go func() {
+		far.Write(first)
+		far.Write(second)
+		far.Close()
+	}()
+	if _, err := io.ReadFull(c, make([]byte, 300)); err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 2)
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != "ab" {
+		t.Fatalf("%q, %v", b, err)
+	}
+	if got, err := io.ReadAll(c); string(got) != "c"+string(long) {
+		t.Fatalf("%d bytes, %v", len(got), err)
+	}
+}

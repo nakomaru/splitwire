@@ -140,10 +140,11 @@ func (c *Conn) next(dst []byte) ([]byte, byte, error) {
 			if typ != typeApplication || len(data) < tagLen+1 {
 				return nil, 0, fmt.Errorf("%w: an unencrypted record", errTLS)
 			}
-			if len(dst) < len(data)-tagLen {
-				dst = data
+			to := dst
+			if len(to) < len(data)-tagLen {
+				to = data
 			}
-			if data, typ, err = c.in.open(dst, r); err != nil {
+			if data, typ, err = c.in.open(to, r); err != nil {
 				return nil, 0, err
 			}
 		}

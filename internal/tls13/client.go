@@ -56,9 +56,6 @@ type handshake struct {
 // of no further use.
 func Client(ctx context.Context, nc net.Conn, cfg Config) (*Conn, error) {
 	c := &Conn{Conn: nc}
-	if d, ok := ctx.Deadline(); ok {
-		nc.SetDeadline(d)
-	}
 	stop := context.AfterFunc(ctx, func() { nc.SetDeadline(time.Unix(1, 0)) })
 	h := &handshake{c: c, cfg: &cfg}
 	err := h.run()
