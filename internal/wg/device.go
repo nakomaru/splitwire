@@ -51,7 +51,7 @@ type Config struct {
 	MTU        int
 	Peers      []PeerConfig
 	Disguise   Disguise
-	// Listen opens the sockets that reach peers.
+	// Listen opens the sockets that reach peers; nil opens ordinary ones.
 	Listen func(v6 bool, port uint16) (*udpio.Conn, error)
 	// Deliver takes the IP packets that arrive. Calls never overlap, and
 	// the packets are only valid until it returns.
@@ -99,6 +99,9 @@ type controlMessage struct {
 
 // New starts a device.
 func New(cfg Config) (*Device, error) {
+	if cfg.Listen == nil {
+		cfg.Listen = func(v6 bool, port uint16) (*udpio.Conn, error) { return udpio.Listen(v6, port, nil) }
+	}
 	if cfg.MTU == 0 {
 		cfg.MTU = DefaultMTU
 	}

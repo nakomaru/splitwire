@@ -138,6 +138,24 @@ func (s *Stack) remove(c *Conn) {
 	s.mu.Unlock()
 }
 
+// Has reports whether there is a connection that receives packets with key
+// k.
+func (s *Stack) Has(k packet.Key) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.conns[k] != nil
+}
+
+// Reset ends the connection that receives packets with key k.
+func (s *Stack) Reset(k packet.Key) {
+	s.mu.RLock()
+	c := s.conns[k]
+	s.mu.RUnlock()
+	if c != nil {
+		c.Reset()
+	}
+}
+
 // Len counts the connections.
 func (s *Stack) Len() int {
 	s.mu.RLock()

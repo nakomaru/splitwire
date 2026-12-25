@@ -93,8 +93,9 @@ var (
 	ErrVersion = errors.New("packet: not IPv4 or IPv6")
 )
 
-// Parse reads the headers of b into p. ICMP echo messages have their
-// identifier as the source port, so that a ping is a flow.
+// Parse reads the headers of b into p. ICMP echo requests have their
+// identifier as the source port, and the replies as the destination port,
+// so that a ping is a flow.
 func (p *Packet) Parse(b []byte) error {
 	*p = Packet{}
 	if len(b) < 1 {
@@ -162,8 +163,11 @@ func (p *Packet) Parse(b []byte) error {
 		if len(l4) < 8 {
 			return ErrShort
 		}
-		if isEcho(p.Proto, l4[0]) {
-			p.SrcPort = binary.BigEndian.Uint16(l4[4:])
+		switch id := binary.BigEndian.Uint16(l4[4:]); {
+		case isEchoRequest(p.Proto, l4[0]):
+			p.SrcPort = id
+		case isEcho(p.Proto, l4[0]):
+			p.DstPort = id
 		}
 	}
 	return nil
@@ -171,6 +175,10 @@ func (p *Packet) Parse(b []byte) error {
 
 func isEcho(proto, typ uint8) bool {
 	return (proto == ICMP && (typ == 0 || typ == 8)) || (proto == ICMPv6 && (typ == 128 || typ == 129))
+}
+
+func isEchoRequest(proto, typ uint8) bool {
+	return (proto == ICMP && typ == 8) || (proto == ICMPv6 && typ == 128)
 }
 
 func (p *Packet) ports(l4 []byte) {

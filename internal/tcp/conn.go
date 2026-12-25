@@ -994,6 +994,16 @@ func (c *Conn) abort(err error, reset bool) {
 // Reset ends the connection at once and tells the peer.
 func (c *Conn) Reset() { c.abort(net.ErrClosed, true) }
 
+// Key is the key of the packets the peer sends.
+func (c *Conn) Key() packet.Key { return c.in }
+
+// PeerSeq is the next sequence number expected from the peer.
+func (c *Conn) PeerSeq() uint32 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rcvNxt
+}
+
 // Read implements net.Conn.
 func (c *Conn) Read(b []byte) (int, error) {
 	c.mu.Lock()
