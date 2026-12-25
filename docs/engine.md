@@ -1,0 +1,125 @@
+# The SplitWire engine
+
+The engine carries every app's traffic through one network adapter and
+decides, connection by connection, where it goes: out directly, through any
+tunnel, or nowhere. Any number of tunnels split at once, and a tunnel can
+speak any protocol, because the decision and the protocol both live in the
+SplitWire process instead of in a driver.
+
+```
+ apps ── adapter ── packets ── flow table ──┬── packet tunnel (WireGuard)
+                                │           ├── TCP and UDP ends ── stream tunnel (VLESS)
+                       app lookup, rules    ├── TCP and UDP ends ── direct
+                                            └── blocked
+```
+
+## What is SplitWire's own
+
+| Part | Source |
+|---|---|
+| Packet handling, flow table, rules, app lookup, DNS | own code |
+| TCP and UDP ends | own code |
+| WireGuard, VLESS, TLS 1.3 and REALITY | own code |
+| Ciphers, hashes and key exchange | Go's `crypto` and `golang.org/x/crypto` |
+| Network adapter driver | Wintun, signed by the WireGuard project |
+
+Windows loads only drivers that Microsoft has signed, so the adapter is the
+one part that has to come from elsewhere. Wintun hands over whole IP packets
+and knows no protocol, so it limits nothing. Ciphers come from Go because
+they are audited, constant time and written in assembly for each processor.
+
+WireGuardNT and Mullvad's split tunnel driver stay as optional paths. In
+tests, wireguard-go, gVisor and Xray are the other end of the wire.
+
+## Packages
+
+| Package | Holds |
+|---|---|
+| `internal/link` | `Device`, the adapter: IP packets in batches. Wintun on Windows, a TUN on Linux for tests, a pipe in memory |
+| `internal/packet` | parsing, checksums, address rewriting |
+| `internal/tcp` | TCP connections over IP packets, both ways round |
+| `internal/route` | rules: which outbound a flow takes |
+| `internal/tunnel` | the interfaces a tunnel implements, and the direct outbound |
+| `internal/wg` | the WireGuard protocol |
+| `internal/reality`, `internal/vless` | VLESS over REALITY |
+| `internal/udpio` | UDP sockets that send and receive in batches |
+| `internal/vnet` | the engine: flow table and forwarding |
+
+Every package but the Wintun device and the Windows app lookup builds and
+runs its tests on Linux.
+
+## Two kinds of tunnel
+
+A tunnel implements `tunnel.Packets` or `tunnel.Streams`.
+
+**Packets** carry whole IP packets, as WireGuard does. The engine rewrites
+the adapter's address to the tunnel's, fixes the checksums and passes the
+packet on. TCP stays end to end between the app and the server, so nothing
+in the middle buffers it, and connections from the tunnel reach the app too.
+
+**Streams** open connections, as VLESS and the direct outbound do. The
+engine ends the app's TCP connection itself and copies bytes. It answers an
+app's SYN only once the far connection stands, so an app sees a refused or
+unreachable server as it would without SplitWire.
+
+A new protocol implements one of the two and registers a configuration
+section. Nothing else changes.
+
+## Flows
+
+A flow is a protocol with its two addresses and ports. The first packet of a
+flow looks up the app and asks the rules for an outbound, away from the
+packet loop: the packets that arrive meanwhile wait in the flow. Later
+packets cost one map lookup.
+
+A flow keeps its outbound for its whole life. A rule change applies to new
+flows, and ends the flows whose outbound is gone.
+
+## Apps
+
+The engine asks Windows which process owns a flow's local port. A rule
+matches the process or any of its ancestors, so a launcher covers its games.
+
+Most DNS queries come from the Windows DNS service on behalf of other
+processes, so rules cannot tell apps apart by them. The engine answers DNS
+itself and picks a server by name instead.
+
+## Rules
+
+Rules are tried in order, and the first match wins:
+
+1. An include tunnel's apps go through that tunnel. Any number of tunnels
+   include apps, each its own. Private addresses go direct when the local
+   network is allowed.
+2. Always direct destinations go direct.
+3. Of the VPNs, and the exclude tunnels whose list lacks the app, the one
+   with the most specific range for the destination takes it.
+4. Everything else goes direct.
+
+## Leaving the engine
+
+The engine's own sockets must not enter its adapter. Each binds to the
+physical interface that carries the default route, and moves when that
+changes. When no physical interface has a route, connections fail; they
+never fall back into the adapter.
+
+## Failure
+
+- While the process runs and a tunnel is down, the flows its rules give it
+  are blocked, never sent direct.
+- When the process dies, Windows removes the adapter and its routes, and
+  apps use the physical network. The kill switch, whose filters outlive a
+  crash only if they are persistent, decides whether that is allowed.
+- The engine drops packets when a queue is full and never waits for a slow
+  tunnel on the packet loop.
+
+## Tests
+
+Each protocol package has unit tests, a test against an independent
+implementation, and a benchmark:
+
+- `internal/wg` against wireguard-go
+- `internal/tcp` against gVisor and the Linux kernel, with loss, reordering
+  and delay added
+- `internal/reality` and `internal/vless` against Xray, in the separate
+  module `oracle`, which keeps Xray out of SplitWire's own dependencies
