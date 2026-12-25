@@ -1,6 +1,7 @@
-// Package hub runs the engine on Windows: it gives the network adapter its
-// addresses, routes and DNS server, keeps the engine's own sockets on the
-// physical network, and brings tunnels in and out while it runs.
+// Package hub runs the engine for a whole system: it gives the network
+// adapter its addresses, routes and DNS server, keeps the engine's own
+// sockets on the physical network, and brings tunnels in and out while it
+// runs.
 package hub
 
 import (
@@ -45,14 +46,17 @@ type Options struct {
 	Within []netip.Prefix
 }
 
-// plan is what a set of tunnels asks of the system.
-type plan struct {
+// Plan is what a set of tunnels asks of the system.
+type Plan struct {
 	policy route.Policy
-	// routes send destinations into the adapter. What needs no decision
+	// Routes send destinations into the adapter. What needs no decision
 	// stays out of it and on the system's own path, which is faster.
-	routes []netip.Prefix
+	Routes []netip.Prefix
 	dns    []vnet.DNSRule
 }
+
+// DNS reports whether the system's DNS queries go to Resolver.
+func (p *Plan) DNS() bool { return len(p.dns) > 0 }
 
 var (
 	all4 = netip.MustParsePrefix("0.0.0.0/0")
@@ -61,8 +65,8 @@ var (
 
 // makePlan works out the plan. tunnels are in the order they connected, and
 // servers are the physical network's DNS servers.
-func makePlan(tunnels []Tunnel, o Options, servers []netip.Addr) plan {
-	var p plan
+func makePlan(tunnels []Tunnel, o Options, servers []netip.Addr) Plan {
+	var p Plan
 	p.policy = route.Policy{Direct: o.Direct, LocalDirect: true, Strict: o.KillSwitch}
 	everything, include, full := false, false, false
 	var ranges []netip.Prefix
@@ -118,11 +122,11 @@ func makePlan(tunnels []Tunnel, o Options, servers []netip.Addr) plan {
 		for _, q := range pieces {
 			if !seen[q] {
 				seen[q] = true
-				p.routes = append(p.routes, q)
+				p.Routes = append(p.Routes, q)
 			}
 		}
 	}
-	slices.SortFunc(p.routes, netip.Prefix.Compare)
+	slices.SortFunc(p.Routes, netip.Prefix.Compare)
 	p.dns = dnsRules(tunnels, servers)
 	return p
 }

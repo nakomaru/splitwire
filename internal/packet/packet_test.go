@@ -115,6 +115,13 @@ func TestRewrite(t *testing.T) {
 			if q.Key != p.Key || q.SrcAddr().Addr() != other || q.DstAddr().Addr() != other {
 				t.Fatalf("rewrote to %s and %s", q.SrcAddr(), q.DstAddr())
 			}
+			p.SetSrcPort(1)
+			checked(t, p)
+			p.SetDstPort(65535)
+			checked(t, p)
+			if q := parse(t, p.Data); q.Key != p.Key || q.SrcPort != 1 || q.DstPort != 65535 {
+				t.Fatalf("rewrote ports to %d and %d", q.SrcPort, q.DstPort)
+			}
 		}
 	}
 }

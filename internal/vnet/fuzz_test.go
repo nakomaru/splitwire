@@ -26,6 +26,12 @@ func FuzzPackets(f *testing.F) {
 	f.Add(b, true)
 	inside, _ := link.Pipe(1500)
 	near, _ := newWireGuard(f, "wg", home4)
+	other, _ := link.Pipe(1500)
+	router := New(Config{Device: other, Addr4: dns4, Direct: newStreams("direct"), Forward: true})
+	f.Cleanup(router.Close)
+	router.AddPackets("wg", near)
+	router.SetPolicy(route.Policy{Tunnels: []route.Tunnel{{Name: "wg", Ranges: everything}}})
+	ro := router.outbound("wg")
 	e := New(Config{Device: inside, Addr4: home4, Addr6: home6, Direct: newStreams("direct"), DNS: NewResolver(dns4, netip.Addr{})})
 	f.Cleanup(e.Close)
 	e.AddPackets("wg", near)
@@ -54,6 +60,8 @@ func FuzzPackets(f *testing.F) {
 			}
 		}
 		e.fromTunnel(o, [][]byte{append([]byte(nil), b...)})
-		e.fromApps([][]byte{b})
+		e.fromApps([][]byte{append([]byte(nil), b...)})
+		router.fromApps([][]byte{append([]byte(nil), b...)})
+		router.fromTunnel(ro, [][]byte{b})
 	})
 }

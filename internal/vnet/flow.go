@@ -37,6 +37,12 @@ type flow struct {
 
 	mu   sync.Mutex
 	held [][]byte
+
+	// nat is the flow's port in its tunnel when the engine forwards for
+	// other computers, and dropped is set once the flow is out of the
+	// table. Both belong to the engine's nat.
+	nat     *mapping
+	dropped bool
 }
 
 // hold keeps p until the flow is decided, and reports true when it is
@@ -135,8 +141,10 @@ const shards = 64
 
 // table finds flows by key.
 type table struct {
-	clock  atomic.Int64 // seconds, moved on by sweep
-	count  atomic.Int32
+	clock atomic.Int64 // seconds, moved on by sweep
+	count atomic.Int32
+	// gone is called with each flow that leaves; nil does nothing.
+	gone   func(*flow)
 	shards [shards]struct {
 		mu sync.RWMutex
 		m  map[packet.Key]*flow
@@ -181,16 +189,6 @@ func (t *table) add(f *flow) bool {
 	return true
 }
 
-func (t *table) remove(f *flow) {
-	s := &t.shards[t.shard(&f.key)]
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.m[f.key] == f {
-		delete(s.m, f.key)
-		t.count.Add(-1)
-	}
-}
-
 // each calls keep with every flow and drops those it returns false for.
 func (t *table) each(keep func(*flow) bool) {
 	for i := range t.shards {
@@ -200,6 +198,9 @@ func (t *table) each(keep func(*flow) bool) {
 			if !keep(f) {
 				delete(s.m, k)
 				t.count.Add(-1)
+				if t.gone != nil {
+					t.gone(f)
+				}
 			}
 		}
 		s.mu.Unlock()

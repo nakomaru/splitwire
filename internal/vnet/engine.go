@@ -38,6 +38,9 @@ type Config struct {
 	DNS *Resolver
 	// Logf reports events; nil discards them.
 	Logf func(format string, args ...any)
+	// Forward carries the packets of other computers too, whose addresses
+	// are theirs, as a router does. Tunnels see them all as one.
+	Forward bool
 }
 
 // Engine carries the traffic of one adapter.
@@ -52,6 +55,7 @@ type Engine struct {
 	closed    bool
 
 	udp udpTable
+	nat nat
 
 	// What follows belongs to the goroutine that reads the device.
 	frags   packet.Reassembler
@@ -72,6 +76,11 @@ type outbound struct {
 	// own opens the engine's own connections through packets.
 	own  *Client
 	gone atomic.Bool
+
+	// frags puts what a tunnel brings in pieces back together, for the
+	// computers behind the engine.
+	fragsMu sync.Mutex
+	frags   packet.Reassembler
 }
 
 // dialer opens connections of the engine's own through o.
@@ -93,7 +102,15 @@ func New(cfg Config) *Engine {
 	e.udp.m = make(map[udpKey]*association)
 	e.outbounds[route.Direct] = &outbound{name: route.Direct, streams: cfg.Direct}
 	e.rules.Store(route.Compile(route.Policy{}))
-	e.tcp = tcp.New(tcp.Config{MTU: cfg.Device.MTU(), Send: e.toApp, Local: true})
+	t := tcp.Config{MTU: cfg.Device.MTU(), Send: e.toApp, Local: true}
+	if cfg.Forward {
+		// The far ends are across a network, and a router's memory is
+		// small.
+		t.Local, t.Buffer = false, 1<<20
+		e.nat.init()
+		e.flows.gone = e.nat.leave
+	}
+	e.tcp = tcp.New(t)
 	e.wg.Go(e.read)
 	e.wg.Go(e.sweep)
 	return e
@@ -228,8 +245,12 @@ func (e *Engine) fromApps(pkts [][]byte) {
 
 func (e *Engine) fromApp(p *packet.Packet) {
 	src := p.SrcAddr().Addr()
-	if src != e.cfg.Addr4 && src != e.cfg.Addr6 {
+	switch {
+	case src == e.cfg.Addr4 || src == e.cfg.Addr6:
+	case !e.cfg.Forward:
 		return // Windows probes with other addresses while it sets up
+	case src.IsUnspecified() || src.IsMulticast() || src.IsLoopback() || src.IsLinkLocalUnicast():
+		return
 	}
 	dst := p.DstAddr().Addr()
 	if dst.IsMulticast() || dst == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
@@ -299,6 +320,10 @@ func (e *Engine) decide(f *flow) {
 			f.settle(kindBlocked, nil)
 			return
 		}
+		if e.cfg.Forward && !e.nat.enter(f, o) {
+			f.settle(kindBlocked, nil)
+			return
+		}
 		f.settle(kindNAT, o)
 	case k.Proto == packet.TCP:
 		f.settle(kindStream, o)
@@ -363,10 +388,20 @@ func (e *Engine) toTunnel(f *flow, o *outbound, p *packet.Packet, batching bool)
 		p.ClampMSS(uint16(mtu - packet.IPLen(p.V6) - packet.TCPLen))
 		f.watch(p, true)
 	}
+	if e.cfg.Forward {
+		e.nat.mu.RLock()
+		m := f.nat
+		e.nat.mu.RUnlock()
+		if m == nil {
+			return // the flow has just ended
+		}
+		p.SetSrcPort(m.outer.port)
+	}
 	if len(p.Data) > mtu {
 		p.SetSrc(o.packets.Addr(p.V6))
 		if !p.Split(mtu, batching && e.joined, func(b []byte) { o.packets.Send([][]byte{b}) }) {
 			p.SetSrc(f.key.SrcAddr().Addr())
+			p.SetSrcPort(f.key.SrcPort)
 			if r := packet.AppendError(nil, p, packet.TooBig, mtu); r != nil {
 				e.toApp(r)
 			}
@@ -395,6 +430,60 @@ func (e *Engine) flush() {
 	e.batch = nil
 }
 
+// forwardBack handles a packet that arrived through o for a computer behind
+// the engine.
+func (e *Engine) forwardBack(o *outbound, p *packet.Packet) {
+	joined := false
+	if p.Fragment {
+		o.fragsMu.Lock()
+		whole := o.frags.Add(p, time.Now())
+		o.fragsMu.Unlock()
+		if whole == nil || p.Parse(whole) != nil {
+			return
+		}
+		joined = true
+	}
+	if q, ok := p.Quoted(); ok {
+		// An error about a packet that was sent.
+		k := q.Key.Reverse()
+		if !e.nat.back(&k, o) {
+			return
+		}
+		k = k.Reverse()
+		if f := e.flows.get(k); f == nil || f.out.Load() != o {
+			return
+		}
+		to := k.SrcAddr()
+		q.SetSrc(to.Addr())
+		q.SetSrcPort(to.Port())
+		p.FixICMP()
+		p.SetDst(to.Addr())
+		e.toApp(p.Data)
+		return
+	}
+	k := p.Key
+	if !e.nat.back(&k, o) {
+		return
+	}
+	f := e.flows.get(k.Reverse())
+	if f == nil || f.kind.Load() != kindNAT || f.out.Load() != o {
+		return
+	}
+	f.used.Store(e.flows.clock.Load())
+	if p.Proto == packet.TCP {
+		p.ClampMSS(uint16(o.packets.MTU() - packet.IPLen(p.V6) - packet.TCPLen))
+		f.watch(p, false)
+	}
+	to := k.DstAddr()
+	p.SetDst(to.Addr())
+	p.SetDstPort(to.Port())
+	if len(p.Data) > e.cfg.Device.MTU() {
+		p.Split(e.cfg.Device.MTU(), joined, e.toApp)
+		return
+	}
+	e.toApp(p.Data)
+}
+
 // fromTunnel handles packets that arrived through o.
 func (e *Engine) fromTunnel(o *outbound, pkts [][]byte) {
 	var p packet.Packet
@@ -406,10 +495,14 @@ func (e *Engine) fromTunnel(o *outbound, pkts [][]byte) {
 		if p.V6 {
 			inside = e.cfg.Addr6
 		}
-		if !inside.IsValid() || p.DstAddr().Addr() != o.packets.Addr(p.V6) {
+		if !inside.IsValid() && !e.cfg.Forward || p.DstAddr().Addr() != o.packets.Addr(p.V6) {
 			continue
 		}
 		if o.own.Input(&p) {
+			continue
+		}
+		if e.cfg.Forward {
+			e.forwardBack(o, &p)
 			continue
 		}
 		if p.Offset != 0 {

@@ -55,8 +55,8 @@ func TestPlan(t *testing.T) {
 			map[[2]string]string{{`C:\left.exe`, "1.1.1.1"}: "full", {"", "1.1.1.1"}: "rest"}},
 	} {
 		p := makePlan(test.tunnels, Options{KillSwitch: true, AllowLAN: true, Direct: direct}, lan)
-		if len(p.routes) != test.routes {
-			t.Errorf("%s: %d routes, want %d: %v", test.name, len(p.routes), test.routes, p.routes)
+		if len(p.Routes) != test.routes {
+			t.Errorf("%s: %d routes, want %d: %v", test.name, len(p.Routes), test.routes, p.Routes)
 		}
 		var dns map[string]string
 		for _, r := range p.dns {

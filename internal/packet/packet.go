@@ -289,6 +289,51 @@ func (p *Packet) SetSrc(a netip.Addr) { p.setAddr(a, true) }
 // SetDst rewrites the destination address and fixes the checksums.
 func (p *Packet) SetDst(a netip.Addr) { p.setAddr(a, false) }
 
+// SetSrcPort rewrites the source port, or the identifier of a ping, and
+// fixes the checksum.
+func (p *Packet) SetSrcPort(port uint16) {
+	p.setPort(port, 0)
+	p.SrcPort = port
+}
+
+// SetDstPort rewrites the destination port, or the identifier of a ping's
+// answer, and fixes the checksum.
+func (p *Packet) SetDstPort(port uint16) {
+	p.setPort(port, 2)
+	p.DstPort = port
+}
+
+func (p *Packet) setPort(port uint16, at int) {
+	if p.Offset > 0 {
+		return
+	}
+	l4 := p.Data[p.L4:]
+	sum := p.checksumAt()
+	switch p.Proto {
+	case TCP, UDP:
+	case ICMP, ICMPv6:
+		if !isEcho(p.Proto, l4[0]) {
+			return
+		}
+		at = 4
+		if p.Offset == 0 {
+			sum = p.L4 + 2
+		}
+	default:
+		return
+	}
+	old := binary.BigEndian.Uint16(l4[at:])
+	binary.BigEndian.PutUint16(l4[at:], port)
+	if sum < 0 {
+		return
+	}
+	c := p.Data[sum : sum+2]
+	if p.Proto == UDP && c[0] == 0 && c[1] == 0 {
+		return
+	}
+	adjust(c, uint64(^old)+uint64(port), p.Proto == UDP)
+}
+
 func (p *Packet) setAddr(a netip.Addr, src bool) {
 	var field []byte
 	key := &p.Dst
