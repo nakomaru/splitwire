@@ -49,6 +49,22 @@ func NewTUN(name string, prefix netip.Prefix, mtu int) (*TUN, error) {
 	return t, nil
 }
 
+// FromFD takes over a TUN that the system made, as Android does.
+func FromFD(fd int, mtu int) (*TUN, error) {
+	if err := unix.SetNonblock(fd, true); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	t := &TUN{f: os.NewFile(uintptr(fd), "tun"), mtu: mtu, buf: make([]byte, 64*mtu)}
+	rc, err := t.f.SyscallConn()
+	if err != nil {
+		t.f.Close()
+		return nil, err
+	}
+	t.raw = rc.Read
+	return t, nil
+}
+
 func (t *TUN) configure(prefix netip.Prefix) error {
 	s, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {

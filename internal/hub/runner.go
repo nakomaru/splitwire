@@ -46,8 +46,11 @@ type Runner struct {
 	core    *Core
 	changed func()
 
-	mu   sync.Mutex
-	runs map[string]*run
+	// setting serializes Set, which waits for tunnels to end, and mu guards
+	// runs in between.
+	setting sync.Mutex
+	mu      sync.Mutex
+	runs    map[string]*run
 }
 
 type run struct {
@@ -79,19 +82,25 @@ func NewRunner(c *Core, changed func()) *Runner {
 // Set makes the running tunnels the wanted ones. A tunnel whose key stays
 // the same stays connected.
 func (r *Runner) Set(want []Wanted) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.setting.Lock()
+	defer r.setting.Unlock()
 	keep := make(map[string]bool)
+	r.mu.Lock()
 	for _, w := range want {
 		if q := r.runs[w.name()]; q != nil && q.want.Key == w.Key {
 			keep[w.name()] = true
 		}
 	}
+	var ended []*run
 	for name, q := range r.runs {
 		if !keep[name] {
-			r.end(q)
+			ended = append(ended, q)
 			delete(r.runs, name)
 		}
+	}
+	r.mu.Unlock()
+	for _, q := range ended {
+		r.end(q)
 	}
 	for _, w := range want {
 		if keep[w.name()] {
@@ -99,7 +108,6 @@ func (r *Runner) Set(want []Wanted) {
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		q := &run{want: w, stop: stop, done: make(chan struct{}), kick: make(chan struct{}, 1), state: State{Name: w.name(), State: StateConnecting}}
-		r.runs[w.name()] = q
 		t, err := describe(w.Config, w.Split)
 		if err == nil {
 			err = r.core.Reserve(t)
@@ -108,9 +116,12 @@ func (r *Runner) Set(want []Wanted) {
 			log.Printf("%s: %v", w.name(), err)
 			q.state.State, q.state.Error = StateFailed, err.Error()
 			close(q.done)
-			continue
+		} else {
+			go r.keep(ctx, q)
 		}
-		go r.keep(ctx, q)
+		r.mu.Lock()
+		r.runs[w.name()] = q
+		r.mu.Unlock()
 	}
 	r.changed()
 }
