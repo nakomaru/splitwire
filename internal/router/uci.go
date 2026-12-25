@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package router runs SplitWire on a Linux router, with OpenWrt's ways of
 // configuring one: tunnels for everyone behind it, or for some computers.
 package router
