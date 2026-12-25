@@ -32,10 +32,23 @@ type association struct {
 	e    *Engine
 	key  udpKey
 	used atomic.Int64
-	// ready closes once far is open or failed.
-	ready chan struct{}
-	far   tunnel.UDP
+	// out holds datagrams on their way to the far socket. A tunnel that is
+	// slow to take them fills it, and what does not fit is lost, as on any
+	// network.
+	out chan outgoing
+	// done closes when the association ends.
+	done chan struct{}
+	once sync.Once
 }
+
+type outgoing struct {
+	b  *[]byte
+	to tunnel.Target
+}
+
+const maxOutgoing = 256
+
+var datagrams = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
 
 // sendUDP passes on the datagram p.
 func (e *Engine) sendUDP(f *flow, o *outbound, p *packet.Packet) {
@@ -48,29 +61,51 @@ func (e *Engine) sendUDP(f *flow, o *outbound, p *packet.Packet) {
 			e.udp.mu.Unlock()
 			return
 		}
-		a = &association{e: e, key: k, ready: make(chan struct{})}
+		a = &association{e: e, key: k, out: make(chan outgoing, maxOutgoing), done: make(chan struct{})}
 		e.udp.m[k] = a
 		go a.run(to)
 	}
 	e.udp.mu.Unlock()
 	a.used.Store(time.Now().Unix())
+	b := datagrams.Get().(*[]byte)
+	*b = append((*b)[:0], p.Payload()...)
 	select {
-	case <-a.ready:
-		if a.far != nil {
-			a.far.WriteTo(p.Payload(), to)
-		}
+	case a.out <- outgoing{b, to}:
 	default:
-		// The socket is still opening, which for most tunnels takes no
-		// round trip. The datagram follows it.
-		b := append([]byte(nil), p.Payload()...)
-		go func() {
-			<-a.ready
-			if a.far != nil {
-				a.far.WriteTo(b, to)
-			}
-		}()
+		datagrams.Put(b)
 	}
 }
+
+// write sends what the app sends until the association ends.
+func (a *association) write(far tunnel.UDP) {
+	for {
+		select {
+		case d := <-a.out:
+			if err := far.WriteTo(*d.b, d.to); errors.Is(err, tunnel.ErrRefused) {
+				a.refuse(d.to.Addr)
+			}
+			datagrams.Put(d.b)
+		case <-a.done:
+			return
+		}
+	}
+}
+
+// refuse closes the flow to an address the tunnel does not take, and tells
+// the app.
+func (a *association) refuse(to netip.AddrPort) {
+	k := packet.NewKey(packet.UDP, a.key.src, to)
+	if f := a.e.flows.get(k); f != nil {
+		f.kind.CompareAndSwap(kindUDP, kindBlocked)
+	}
+	var p packet.Packet
+	if p.Parse(packet.AppendUDP(nil, &k, nil)) == nil {
+		a.e.refuse(&p)
+	}
+}
+
+// close ends the association.
+func (a *association) close() { a.once.Do(func() { close(a.done) }) }
 
 // run opens the far socket and passes what it receives to the app.
 func (a *association) run(first tunnel.Target) {
@@ -78,14 +113,21 @@ func (a *association) run(first tunnel.Target) {
 	far, err := a.key.out.streams.OpenUDP(ctx, first)
 	cancel()
 	defer a.drop()
+	defer a.close()
 	if err != nil {
+		if errors.Is(err, tunnel.ErrRefused) {
+			a.refuse(first.Addr)
+			return
+		}
 		a.e.cfg.Logf("UDP to %s through %s: %v", first, a.key.out.name, err)
-		close(a.ready)
 		return
 	}
-	a.far = far
-	close(a.ready)
 	defer far.Close()
+	defer context.AfterFunc(a.e.ctx, func() { far.Close() })()
+	go func() {
+		a.write(far)
+		far.Close()
+	}()
 	bp := buffers.Get().(*[]byte)
 	defer buffers.Put(bp)
 	var pkt []byte
@@ -99,6 +141,11 @@ func (a *association) run(first tunnel.Target) {
 				continue
 			}
 			return
+		}
+		select {
+		case <-a.done:
+			return
+		default:
 		}
 		if from.Addr().Is4() != a.key.src.Addr().Is4() {
 			continue
@@ -142,11 +189,6 @@ func (t *udpTable) closeAll(o *outbound) {
 			continue
 		}
 		delete(t.m, k)
-		go func() {
-			<-a.ready
-			if a.far != nil {
-				a.far.Close()
-			}
-		}()
+		a.close()
 	}
 }

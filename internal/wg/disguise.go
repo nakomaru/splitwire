@@ -47,32 +47,30 @@ func (d *Disguise) fill() {
 	}
 }
 
-func (d *Disguise) plain() bool {
-	return d.Types == plainTypes && d.Padding == [4]int{}
+// mark writes the type of the message b of type t. The MACs of a handshake
+// message cover it, so it comes before them.
+func (d *Disguise) mark(b []byte, t int) {
+	binary.LittleEndian.PutUint32(b, d.Types[t-1].pick())
 }
 
-// wrap disguises the message b of type t. Its MACs cover the real type.
+// wrap puts the padding in front of the message b of type t.
 func (d *Disguise) wrap(b []byte, t int) []byte {
-	if d.plain() {
+	pad := d.Padding[t-1]
+	if pad == 0 {
 		return b
 	}
-	pad := d.Padding[t-1]
 	out := make([]byte, pad+len(b))
 	rand.Read(out[:pad])
 	copy(out[pad:], b)
-	binary.LittleEndian.PutUint32(out[pad:], d.Types[t-1].pick())
 	return out
 }
 
 // unwrap finds the message in a datagram, and its type, or returns zero.
-// It restores the real type of handshake messages, which their MACs cover.
 func (d *Disguise) unwrap(b []byte) ([]byte, int) {
 	for t, size := range [...]int{initiationSize, responseSize, cookieSize} {
 		pad := d.Padding[t]
 		if len(b) == pad+size && d.Types[t].contains(binary.LittleEndian.Uint32(b[pad:])) {
-			b = b[pad:]
-			binary.LittleEndian.PutUint32(b, uint32(t+1))
-			return b, t + 1
+			return b[pad:], t + 1
 		}
 	}
 	pad := d.Padding[typeTransport-1]

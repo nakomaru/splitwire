@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -39,8 +41,9 @@ type Resolver struct {
 	rules  atomic.Pointer[[]DNSRule]
 	busy   chan struct{}
 
-	mu    sync.RWMutex
-	names map[netip.Addr]learned
+	mu     sync.RWMutex
+	names  map[netip.Addr]learned
+	askers map[askerKey]*asker
 }
 
 type learned struct {
@@ -224,7 +227,7 @@ func (e *Engine) ask(ctx context.Context, d DNSRule, q []byte, overTCP bool) ([]
 			if overTCP {
 				a, err = askTCP(ctx, s, to, q)
 			} else {
-				a, err = askUDP(ctx, s, to, q)
+				a, err = e.cfg.DNS.asker(o, to).ask(ctx, s, q)
 			}
 			results <- result{a, err}
 		}()
@@ -264,46 +267,158 @@ func askTCP(ctx context.Context, s tunnel.Streams, to tunnel.Target, q []byte) (
 	return readMessage(c)
 }
 
-func askUDP(ctx context.Context, s tunnel.Streams, to tunnel.Target, q []byte) ([]byte, error) {
-	c, err := s.OpenUDP(ctx, to)
-	if err != nil {
-		return nil, err
+// asker is a socket to one server that queries share, because opening one
+// costs some tunnels round trips.
+type asker struct {
+	to  tunnel.Target
+	mu  sync.Mutex
+	far tunnel.UDP
+	// waiting has the queries under way by the ID they were sent with.
+	waiting map[uint16]*asked
+	used    time.Time
+}
+
+type asked struct {
+	q      []byte
+	answer chan []byte
+}
+
+type askerKey struct {
+	out *outbound
+	to  netip.AddrPort
+}
+
+// idleAsker is how long an unused socket to a server stays open.
+const idleAsker = 2 * time.Minute
+
+func (r *Resolver) asker(o *outbound, to tunnel.Target) *asker {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := askerKey{o, to.Addr}
+	a := r.askers[k]
+	if a == nil {
+		a = &asker{to: to, waiting: make(map[uint16]*asked)}
+		if r.askers == nil {
+			r.askers = make(map[askerKey]*asker)
+		}
+		r.askers[k] = a
 	}
-	defer c.Close()
-	b := make([]byte, 65535)
-	// A lost datagram is worth a few more tries on one socket.
+	return a
+}
+
+// ask sends q and waits for its answer.
+func (a *asker) ask(ctx context.Context, s tunnel.Streams, q []byte) ([]byte, error) {
+	w := &asked{q: q, answer: make(chan []byte, 1)}
+	a.mu.Lock()
+	// A random ID keeps strangers from answering first.
+	id := uint16(rand.Uint32())
+	for a.waiting[id] != nil {
+		id++
+	}
+	a.waiting[id] = w
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.waiting, id)
+		a.mu.Unlock()
+	}()
+	out := slices.Clone(q)
+	binary.BigEndian.PutUint16(out, id)
+	// A lost datagram is worth more tries on the same socket.
 	for wait := time.Second; ; wait *= 2 {
-		if err := c.WriteTo(q, to); err != nil {
+		if err := a.send(ctx, s, out); err != nil {
 			return nil, err
 		}
-		until := time.Now().Add(wait)
-		if ctx.Err() != nil {
+		tm := time.NewTimer(wait)
+		select {
+		case b := <-w.answer:
+			tm.Stop()
+			copy(b[:2], q[:2])
+			return b, nil
+		case <-tm.C:
+		case <-ctx.Done():
+			tm.Stop()
 			return nil, ctx.Err()
-		}
-		c.SetReadDeadline(until)
-		for {
-			n, from, err := c.ReadFrom(b)
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if err != nil {
-				if time.Now().Before(until) {
-					return nil, err
-				}
-				break
-			}
-			// Anyone can send to the socket: the server and the question
-			// have to match too.
-			if from == to.Addr && answers(b[:n], q) {
-				return b[:n], nil
-			}
 		}
 	}
 }
 
-// answers reports whether a is a response to the query q.
+// send sends b on the socket, on a new one if the last has failed.
+func (a *asker) send(ctx context.Context, s tunnel.Streams, b []byte) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.used = time.Now()
+	if a.far != nil {
+		if a.far.WriteTo(b, a.to) == nil {
+			return nil
+		}
+		a.far.Close()
+		a.far = nil
+	}
+	far, err := s.OpenUDP(ctx, a.to)
+	if err != nil {
+		return err
+	}
+	a.far = far
+	go a.receive(far)
+	return far.WriteTo(b, a.to)
+}
+
+func (a *asker) receive(far tunnel.UDP) {
+	defer far.Close()
+	b := make([]byte, 65535)
+	for {
+		far.SetReadDeadline(time.Now().Add(idleAsker / 2))
+		n, from, err := far.ReadFrom(b)
+		a.mu.Lock()
+		if err != nil {
+			var ne net.Error
+			idle := errors.Is(err, os.ErrDeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+			if !idle || a.far != far || time.Since(a.used) > idleAsker {
+				if a.far == far {
+					a.far = nil
+				}
+				a.mu.Unlock()
+				return
+			}
+		} else if from == a.to.Addr && n >= 12 {
+			// Anyone can send to the socket: the server and the question
+			// have to match too.
+			id := binary.BigEndian.Uint16(b)
+			if w := a.waiting[id]; w != nil && answers(b[:n], w.q) {
+				select {
+				case w.answer <- slices.Clone(b[:n]):
+				default:
+				}
+			}
+		}
+		a.mu.Unlock()
+	}
+}
+
+// forgetOutbound closes the sockets through o.
+func (r *Resolver) forgetOutbound(o *outbound) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, a := range r.askers {
+		if k.out != o && o != nil {
+			continue
+		}
+		delete(r.askers, k)
+		go func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.far != nil {
+				a.far.Close()
+				a.far = nil
+			}
+		}()
+	}
+}
+
+// answers reports whether a is a response to the query q, whatever its ID.
 func answers(a, q []byte) bool {
-	if len(a) < 12 || len(q) < 12 || a[0] != q[0] || a[1] != q[1] || a[2]&0x80 == 0 {
+	if len(a) < 12 || len(q) < 12 || a[2]&0x80 == 0 {
 		return false
 	}
 	var pa, pq dnsmessage.Parser

@@ -41,7 +41,8 @@ tests, wireguard-go, gVisor and Xray are the other end of the wire.
 | `internal/route` | rules: which outbound a flow takes |
 | `internal/tunnel` | the interfaces a tunnel implements, and the direct outbound |
 | `internal/wg` | the WireGuard protocol |
-| `internal/reality`, `internal/vless` | VLESS over REALITY |
+| `internal/tls13` | a TLS 1.3 client that looks like Chrome's |
+| `internal/reality`, `internal/vless` | VLESS over REALITY or TLS |
 | `internal/udpio` | UDP sockets that send and receive in batches |
 | `internal/vnet` | the engine: flow table and forwarding |
 
@@ -121,5 +122,23 @@ implementation, and a benchmark:
 - `internal/wg` against wireguard-go
 - `internal/tcp` against gVisor and the Linux kernel, with loss, reordering
   and delay added
-- `internal/reality` and `internal/vless` against Xray, in the separate
-  module `oracle`, which keeps Xray out of SplitWire's own dependencies
+- `internal/tls13` against Go's `crypto/tls` and OpenSSL
+- `internal/reality` and `internal/vless` against Xray, and the disguise of
+  `internal/wg` against AmneziaWG, in the separate module `oracle`, which
+  keeps both out of SplitWire's own dependencies
+
+`go test ./internal/...` runs the first ones, and `go test` in `oracle` the
+others.
+
+## Limits
+
+- A VLESS server does not say whether it reached a destination. An app sees
+  its connection open and then break where it would see a refusal.
+- Through VLESS, apps reach UDP port 443 only when the tunnel allows QUIC.
+  Browsers use TCP instead, which is faster inside a TCP tunnel.
+- VLESS runs over plain TCP connections to its server. XHTTP, which passes
+  through content delivery networks, is not implemented.
+- The disguise follows AmneziaWG up to version 2: junk, padding, type ranges
+  and decoys. The header protection of version 3 is not implemented.
+- A REALITY server whose key does not match gets a closed connection. Xray
+  goes on to browse the website, so that an observer sees a visitor.

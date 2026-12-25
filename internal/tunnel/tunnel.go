@@ -4,6 +4,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -25,6 +26,10 @@ func (t Target) String() string {
 	}
 	return t.Addr.String()
 }
+
+// ErrRefused is wrapped by errors that mean the tunnel does not take such
+// traffic, so that the app hears at once.
+var ErrRefused = errors.New("not carried")
 
 // Streams is a tunnel that opens connections.
 type Streams interface {

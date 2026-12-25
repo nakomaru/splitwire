@@ -157,6 +157,9 @@ func (e *Engine) Remove(name string) {
 		return false
 	})
 	e.udp.closeAll(o)
+	if e.cfg.DNS != nil {
+		e.cfg.DNS.forgetOutbound(o)
+	}
 }
 
 func (e *Engine) outbound(name string) *outbound {
@@ -173,6 +176,9 @@ func (e *Engine) Close() {
 	e.stop()
 	e.tcp.Close()
 	e.udp.closeAll(nil)
+	if e.cfg.DNS != nil {
+		e.cfg.DNS.forgetOutbound(nil)
+	}
 	e.cfg.Device.Close()
 	e.wg.Wait()
 }

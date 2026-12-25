@@ -298,6 +298,7 @@ func (p *Peer) sendHandshake(b []byte, kind int, now time.Time) {
 	if !p.cookieAt.IsZero() && now.Sub(p.cookieAt) < cookieLife {
 		cookie = &p.cookie
 	}
+	p.d.cfg.Disguise.mark(b, kind)
 	p.mac1 = addMACs(b, p.remote, cookie)
 	b = p.d.cfg.Disguise.wrap(b, kind)
 	if err := p.d.transmit(b, len(b), p.endpoint); err != nil {
