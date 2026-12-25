@@ -53,6 +53,11 @@ type Plan struct {
 	// stays out of it and on the system's own path, which is faster.
 	Routes []netip.Prefix
 	dns    []vnet.DNSRule
+	// Direct destinations stay on the system's own path.
+	Direct []netip.Prefix
+	// Blocks reports that what the adapter carries must not leave another
+	// way when the engine ends without cleaning up.
+	Blocks bool
 }
 
 // DNS reports whether the system's DNS queries go to Resolver.
@@ -127,6 +132,7 @@ func makePlan(tunnels []Tunnel, o Options, servers []netip.Addr) Plan {
 		}
 	}
 	slices.SortFunc(p.Routes, netip.Prefix.Compare)
+	p.Direct, p.Blocks = o.Direct, everything && o.KillSwitch
 	p.dns = dnsRules(tunnels, servers)
 	return p
 }

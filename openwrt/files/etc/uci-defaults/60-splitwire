@@ -1,0 +1,20 @@
+#!/bin/sh
+# Lets the local network reach the tunnels' adapter.
+uci -q get firewall.splitwire >/dev/null || {
+	uci batch <<-X
+		set firewall.splitwire=zone
+		set firewall.splitwire.name='splitwire'
+		add_list firewall.splitwire.device='splitwire0'
+		set firewall.splitwire.input='REJECT'
+		set firewall.splitwire.output='ACCEPT'
+		set firewall.splitwire.forward='REJECT'
+		set firewall.splitwire_lan=forwarding
+		set firewall.splitwire_lan.src='lan'
+		set firewall.splitwire_lan.dest='splitwire'
+		commit firewall
+	X
+	/etc/init.d/firewall reload
+}
+mkdir -p -m 0700 /etc/splitwire
+/etc/init.d/rpcd reload
+exit 0

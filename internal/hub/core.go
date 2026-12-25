@@ -44,7 +44,15 @@ type Core struct {
 type member struct {
 	Tunnel
 	moved func()
+	// close is nil while the tunnel is only reserved.
 	close func() error
+}
+
+func (m *member) end() error {
+	if m.close == nil {
+		return nil
+	}
+	return m.close()
 }
 
 // NewCore returns a core around an engine and the resolver it answers DNS
@@ -65,16 +73,30 @@ func (h *Core) AddStreams(t Tunnel, c tunnel.Streams) error {
 	return h.add(member{t, nil, c.Close}, func() error { return h.engine.AddStreams(t.Name, c) })
 }
 
+// Reserve has the rules count a tunnel that is not connected yet, so that
+// what it is for waits instead of going another way.
+func (h *Core) Reserve(t Tunnel) error {
+	return h.add(member{Tunnel: t}, func() error { return nil })
+}
+
 func (h *Core) add(m member, enter func() error) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return errors.New("the engine has stopped")
 	}
+	i := slices.IndexFunc(h.tunnels, func(o member) bool { return o.Name == m.Name })
+	if i >= 0 && h.tunnels[i].close != nil {
+		return fmt.Errorf("%s is running already", m.Name)
+	}
 	if err := enter(); err != nil {
 		return err
 	}
-	h.tunnels = append(h.tunnels, m)
+	if i >= 0 {
+		h.tunnels[i] = m
+	} else {
+		h.tunnels = append(h.tunnels, m)
+	}
 	if err := h.applyLocked(); err != nil {
 		h.removeLocked(m.Name)
 		return err
@@ -137,7 +159,14 @@ func (h *Core) removeLocked(name string) error {
 	// New flows go elsewhere before the old ones end.
 	err := h.applyLocked()
 	h.engine.Remove(name)
-	return errors.Join(err, m.close())
+	return errors.Join(err, m.end())
+}
+
+// With calls f while nothing applies a plan.
+func (h *Core) With(f func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f()
 }
 
 // SetOptions applies the machine-wide choices.
@@ -181,7 +210,7 @@ func (h *Core) Close() {
 	h.closed = true
 	h.engine.Close()
 	for _, m := range h.tunnels {
-		m.close()
+		m.end()
 	}
 	h.tunnels = nil
 }
