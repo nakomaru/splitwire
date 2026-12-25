@@ -29,6 +29,7 @@ var (
 	procOpenClipboard           = user32.NewProc("OpenClipboard")
 	procEmptyClipboard          = user32.NewProc("EmptyClipboard")
 	procSetClipboardData        = user32.NewProc("SetClipboardData")
+	procGetClipboardData        = user32.NewProc("GetClipboardData")
 	procCloseClipboard          = user32.NewProc("CloseClipboard")
 	procGlobalAlloc             = kernel32.NewProc("GlobalAlloc")
 	procGlobalLock              = kernel32.NewProc("GlobalLock")
@@ -598,6 +599,26 @@ func askOptionsOwned(owner uintptr, title, intro string, opts []option, ok strin
 	}
 	accepted := runDialog(t, spec)
 	return states, accepted
+}
+
+// clipboardText reads the text on the clipboard, and reports whether there
+// is any.
+func clipboardText() (string, bool) {
+	const cfUnicodeText = 13
+	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+		return "", false
+	}
+	defer procCloseClipboard.Call()
+	h, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if h == 0 {
+		return "", false
+	}
+	p, _, _ := procGlobalLock.Call(h)
+	if p == 0 {
+		return "", false
+	}
+	defer procGlobalUnlock.Call(h)
+	return windows.UTF16PtrToString(*(**uint16)(unsafe.Pointer(&p))), true
 }
 
 // copyText puts text on the clipboard.

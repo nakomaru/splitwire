@@ -281,7 +281,7 @@ func (a *app) watchFolder() {
 
 // Actions
 
-// run brings the tunnel up as the Split VPN, a VPN or a proxy. A tunnel
+// run brings the tunnel up as a Split VPN, a VPN or a proxy. A tunnel
 // without a Proxy address gets one written to its file first.
 func (a *app) run(name, as string) {
 	a.mu.Lock()
@@ -353,7 +353,7 @@ func (a *app) toggle(name, as string) {
 	}
 }
 
-// flipBeside turns the proxy a tunnel connected as the Split VPN or a VPN
+// flipBeside turns the proxy a tunnel connected as a Split VPN or a VPN
 // serves through its adapter on or off, leaving the connection up. It
 // reports false when the tunnel is connected neither way.
 func (a *app) flipBeside(name string) bool {
@@ -386,17 +386,17 @@ func (a *app) flipBeside(name string) bool {
 	return true
 }
 
-// splitOff takes the Split VPN down.
+// splitOff takes every Split VPN down.
 func (a *app) splitOff() {
 	a.mu.Lock()
-	name := ""
+	var names []string
 	for _, t := range a.status.Tunnels {
 		if t.As == ipc.AsSplit {
-			name = t.Name
+			names = append(names, t.Name)
 		}
 	}
 	a.mu.Unlock()
-	if name != "" {
+	for _, name := range names {
 		a.stop(name)
 	}
 }

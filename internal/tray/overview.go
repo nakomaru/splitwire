@@ -16,7 +16,8 @@ import (
 
 // The Overview page, the first row of the tunnel list, shows where traffic
 // goes and holds the machine-wide settings: the kill switch, its local
-// network exception, the DNS restriction and the Always direct list.
+// network exception, the DNS restriction, the engine and the Always direct
+// list.
 
 // routeRow is one line of where traffic goes.
 type routeRow struct {
@@ -26,7 +27,7 @@ type routeRow struct {
 // overviewControls are the Overview page's controls.
 type overviewControls struct {
 	hRoutes, routeList                           *control
-	hSwitches, ovKill, ovLAN, ovDNS              *control
+	hSwitches, ovKill, ovLAN, ovDNS, ovEngine    *control
 	hDirect, directList, directAdd, directRemove *control
 	directHint                                   *control
 	routes                                       []routeRow
@@ -38,7 +39,7 @@ func (w *window) addOverview(f *form) {
 	o.hRoutes = f.add(&control{kind: kindLabel, font: fontSemibold, text: "Where traffic goes"})
 	o.routeList = f.addList(&control{itemHeight: 36}, 0)
 	o.routeList.drawItem = w.drawRoute
-	o.hSwitches = f.add(&control{kind: kindLabel, font: fontSemibold, text: "Protection"})
+	o.hSwitches = f.add(&control{kind: kindLabel, font: fontSemibold, text: "Settings"})
 	o.ovKill = f.add(&control{kind: kindCheck, text: "Kill switch"})
 	f.setTip(o.ovKill, "While a VPN carries every address, blocks traffic outside the tunnels, so nothing "+
 		"leaks if it drops. Always direct destinations stay allowed.")
@@ -46,6 +47,10 @@ func (w *window) addOverview(f *form) {
 	o.ovDNS = f.add(&control{kind: kindCheck, text: "Use only the tunnels' DNS servers"})
 	f.setTip(o.ovDNS, "While a tunnel sets DNS servers, blocks every other DNS server, so name lookups "+
 		"stay inside the tunnels.")
+	o.ovEngine = f.add(&control{kind: kindCheck, text: "SplitWire's own engine"})
+	f.setTip(o.ovEngine, "Runs WireGuard tunnels in SplitWire itself instead of in the WireGuard and split tunnel "+
+		"drivers, so any number of Split VPNs run at once. New, so expect rough edges. Applies when a tunnel connects. "+
+		"Tunnels with VLESS or AmneziaWG settings always use it.")
 	o.hDirect = f.add(&control{kind: kindLabel, font: fontSemibold, text: "Always direct"})
 	o.directList = f.addList(&control{itemHeight: 36, empty: "Nothing yet."}, lbsExtendedSel)
 	o.directList.drawItem = w.drawDirect
@@ -56,7 +61,7 @@ func (w *window) addOverview(f *form) {
 }
 
 // layoutOverview places the Overview page between y and bottom: where
-// traffic goes, the protections, then the Always direct list.
+// traffic goes, the settings, then the Always direct list.
 func (w *window) layoutOverview(x0, x1, y, bottom int32) {
 	f := w.f
 	o := &w.ov
@@ -79,7 +84,9 @@ func (w *window) layoutOverview(x0, x1, y, bottom int32) {
 	f.place(o.ovKill, rect{x0, y, x0 + kw, y + s(28)})
 	f.place(o.ovLAN, rect{x0 + kw + s(24), y, x0 + kw + s(24) + f.toggleWidth(o.ovLAN), y + s(28)})
 	y += s(30)
-	f.place(o.ovDNS, rect{x0, y, x0 + f.toggleWidth(o.ovDNS), y + s(28)})
+	dw := f.toggleWidth(o.ovDNS)
+	f.place(o.ovDNS, rect{x0, y, x0 + dw, y + s(28)})
+	f.place(o.ovEngine, rect{x0 + dw + s(24), y, x0 + dw + s(24) + f.toggleWidth(o.ovEngine), y + s(28)})
 	y += s(30) + s(16)
 
 	head(o.hDirect)
@@ -94,7 +101,7 @@ func (w *window) layoutOverview(x0, x1, y, bottom int32) {
 // showOverview shows or hides the Overview page.
 func (w *window) showOverview(on bool) {
 	o := &w.ov
-	for _, c := range []*control{o.hRoutes, o.routeList, o.hSwitches, o.ovKill, o.ovLAN, o.ovDNS,
+	for _, c := range []*control{o.hRoutes, o.routeList, o.hSwitches, o.ovKill, o.ovLAN, o.ovDNS, o.ovEngine,
 		o.hDirect, o.directList, o.directAdd, o.directRemove, o.directHint} {
 		w.f.show(c, on)
 	}
@@ -135,6 +142,8 @@ func (w *window) updateOverview() {
 	}
 	f.setOn(o.ovDNS, set.StrictDNS)
 	f.enable(o.ovDNS, connected)
+	f.setOn(o.ovEngine, set.OwnEngine)
+	f.enable(o.ovEngine, connected)
 
 	if !slices.Equal(set.Direct, o.direct) {
 		o.direct = slices.Clone(set.Direct)
@@ -149,15 +158,14 @@ func (w *window) overviewStatus() string {
 	if w.snap.link != linkConnected {
 		return w.statusText(nil, tunnelFile{})
 	}
-	var split string
-	var vpns, proxies []string
+	var splits, vpns, proxies []string
 	for _, t := range w.snap.status.Tunnels {
 		if !t.Running() {
 			continue
 		}
 		switch t.As {
 		case ipc.AsSplit:
-			split = t.Name
+			splits = append(splits, t.Name)
 		case ipc.AsVPN:
 			vpns = append(vpns, t.Name)
 		}
@@ -166,8 +174,12 @@ func (w *window) overviewStatus() string {
 		}
 	}
 	var parts []string
-	if split != "" {
-		parts = append(parts, "Split VPN: "+split)
+	switch len(splits) {
+	case 0:
+	case 1:
+		parts = append(parts, "Split VPN: "+splits[0])
+	default:
+		parts = append(parts, "Split VPNs: "+strings.Join(splits, ", "))
 	}
 	if len(vpns) > 0 {
 		parts = append(parts, "VPNs: "+strings.Join(vpns, ", "))
@@ -181,7 +193,7 @@ func (w *window) overviewStatus() string {
 	return strings.Join(parts, " · ")
 }
 
-// routeRows lists where traffic goes: the Split VPN's apps, each VPN's
+// routeRows lists where traffic goes: the Split VPNs' apps, each VPN's
 // addresses and domains, overlapping ranges, the Always direct list, the
 // proxies, and last everything else.
 func (w *window) routeRows() []routeRow {
@@ -226,6 +238,7 @@ func (w *window) routeRows() []routeRow {
 	rows := append(split, vpns...)
 	rows = append(rows, w.dnsRows(tunnels)...)
 	rows = append(rows, w.overlapRows(tunnels)...)
+	rows = append(rows, w.sharedApps(tunnels)...)
 	switch n := len(w.snap.status.Settings.Direct); n {
 	case 0:
 	case 1:
@@ -315,6 +328,9 @@ func (w *window) overviewCommand(c *control, code uint16) bool {
 	case o.ovDNS:
 		on := !c.on
 		go w.changeSettings(func(s *settings.Settings) { s.StrictDNS = on })
+	case o.ovEngine:
+		on := !c.on
+		go w.changeSettings(func(s *settings.Settings) { s.OwnEngine = on })
 	case o.directAdd:
 		w.addDirect()
 	case o.directRemove:
@@ -400,6 +416,31 @@ func (w *window) dnsRows(tunnels []ipc.Tunnel) []routeRow {
 		vpn.Mode = config.ModeFull
 		if vpn.ScopedDNS() {
 			rows = append(rows, routeRow{"Names in " + strings.Join(c.WG.Interface.DNSSearch, ", "), t.Name + " · DNS"})
+		}
+	}
+	return rows
+}
+
+// sharedApps lists the apps that more than one include mode Split VPN picks,
+// with the tunnel that gets them, which is the one that connected first.
+func (w *window) sharedApps(tunnels []ipc.Tunnel) []routeRow {
+	byAge := slices.Clone(tunnels)
+	slices.SortStableFunc(byAge, func(a, b ipc.Tunnel) int { return a.Since.Compare(b.Since) })
+	first := make(map[string]string)
+	var rows []routeRow
+	for _, t := range byAge {
+		c := w.snap.files[t.Name].cfg
+		if !t.Running() || t.As != ipc.AsSplit || t.Mode != config.ModeInclude.String() || c == nil {
+			continue
+		}
+		for _, app := range c.Apps {
+			k := strings.ToLower(app)
+			if have, ok := first[k]; ok && have != t.Name {
+				one := &config.Config{Apps: []string{app}}
+				rows = append(rows, routeRow{appNames(one) + ", also picked by " + t.Name, have + " \u00B7 " + roleName(ipc.AsSplit)})
+			} else {
+				first[k] = t.Name
+			}
 		}
 	}
 	return rows

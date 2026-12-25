@@ -29,11 +29,11 @@ that tunnel connects as the Split VPN or a VPN, until you turn Proxy off.
 A proxy that switches to the Split VPN or a VPN keeps serving, the same
 way.
 
-`splitwire settings engine on` runs tunnels on SplitWire's own engine
-instead of the WireGuardNT and split tunnel drivers. Any number of Split VPNs
-then run at once, each with its own apps, and tunnels can use VLESS or
-AmneziaWG's disguise beside plain WireGuard; see
-[docs/engine.md](docs/engine.md).
+**SplitWire's own engine**, on the Overview page or with `splitwire settings
+engine on`, runs tunnels in SplitWire itself instead of in the WireGuardNT
+and split tunnel drivers. Any number of Split VPNs then run at once, each
+with its own apps, and tunnels can use VLESS or AmneziaWG's disguise beside
+plain WireGuard; see [docs/engine.md](docs/engine.md).
 
 Traffic none of them takes goes out directly. Each tunnel connects straight
 to its own server, never through another tunnel.
@@ -48,8 +48,8 @@ lives in the notification area and updates itself.
 ## Tunnels
 
 Tunnels are files in `%APPDATA%\splitwire`. **Add** in the window imports
-them from the WireGuard app, a file, or a QR code in an image file, on the
-clipboard or on the screen; creates a free Cloudflare WARP tunnel; or
+them from the WireGuard app, a file, a `vless://` link, or a QR code in an
+image file, on the clipboard or on the screen; creates a free Cloudflare WARP tunnel; or
 starts an empty one. Split tunneling settings go in a
 `[SplitWire]` section, which the window edits; see
 [example.conf](example.conf):
@@ -68,7 +68,8 @@ changed, keeping the file's comments. **Exclude private IPs** takes the
 local network's private ranges out of a peer that carries every address.
 **Test**, beside MTU, pings the peer's endpoint over IPv4 or IPv6 with
 packets that may not be split, finds the largest that arrives, and fills in
-the MTU that fits it. SplitWire never runs `PreUp`, `PostUp`, `PreDown` or
+the MTU that fits it. A tunnel to a VLESS server has its own fields there
+instead: server, ID, security, website and keys. SplitWire never runs `PreUp`, `PostUp`, `PreDown` or
 `PostDown` scripts, and says so when a tunnel has them.
 
 ## Overview
@@ -82,6 +83,8 @@ tunnel's and which one wins. It holds the settings for every tunnel:
 - **Allow the local network**: lets the kill switch pass the LAN.
 - **Use only the tunnels' DNS servers**: while a tunnel sets DNS servers,
   blocks every other DNS server. On at first.
+- **SplitWire's own engine**: runs tunnels without the drivers, for several
+  Split VPNs at once. Off at first; applies when a tunnel connects.
 - **Always direct**: see below.
 
 ## Proxies

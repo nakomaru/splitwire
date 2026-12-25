@@ -96,10 +96,17 @@ func Import(path string) (string, error) {
 	return ImportText(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), string(b))
 }
 
-// ImportText saves WireGuard configuration text as a tunnel named after
-// base, adding the example [SplitWire] section when it has none.
+// ImportText saves configuration text, or the server of a vless:// link, as
+// a tunnel named after base, adding the example [SplitWire] section when it
+// has none.
 func ImportText(base, text string) (string, error) {
 	text = strings.TrimPrefix(text, "\uFEFF")
+	if link := strings.TrimSpace(text); config.IsLink(link) {
+		var err error
+		if text, _, err = config.FromLink(link); err != nil {
+			return "", err
+		}
+	}
 	name := importName(base)
 	if _, err := config.Parse(text, name); err != nil {
 		return "", err
@@ -108,6 +115,16 @@ func ImportText(base, text string) (string, error) {
 		text = strings.TrimRight(text, "\r\n") + "\n\n" + config.ExampleSection
 	}
 	return CreateNew(name, text)
+}
+
+// CleanName turns text into a tunnel name, or "" when nothing is left of it.
+func CleanName(text string) string {
+	if strings.IndexFunc(text, func(r rune) bool {
+		return r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	}) < 0 {
+		return ""
+	}
+	return strings.Trim(importName(strings.TrimSpace(text)), "-")
 }
 
 // importName turns a file name into a tunnel name, replacing characters

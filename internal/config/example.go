@@ -7,7 +7,7 @@ const ExampleSection = `[SplitWire]
 # Settings for SplitWire; the WireGuard app ignores this section. Remove a
 # leading # to use a line.
 
-# As the Split VPN, Mode picks the apps that use the tunnel:
+# As a Split VPN, Mode picks the apps that use the tunnel:
 #   include  only the listed apps
 #   exclude  every app except the listed ones
 # Child processes follow their parent, so a launcher covers its games. As a

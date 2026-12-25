@@ -27,7 +27,7 @@ const ServiceName = "splitwire"
 // Operations.
 const (
 	OpStatus   = "status"   // reply with the current Status
-	OpUp       = "up"       // bring Name up from Config as As; a Split VPN replaces the running one
+	OpUp       = "up"       // bring Name up from Config as As
 	OpDown     = "down"     // take Name down, or every tunnel when Name is empty
 	OpWatch    = "watch"    // stream a Status on every change and periodically while tunnels run
 	OpBoot     = "boot"     // Boot: bring the running tunnels back up when Windows starts
@@ -40,8 +40,8 @@ const (
 // Ways a tunnel runs.
 const (
 	// AsSplit runs the tunnel through a network adapter for the apps its
-	// Mode, include or exclude, picks. One tunnel runs as the Split VPN at a
-	// time.
+	// Mode, include or exclude, picks. On SplitWire's own engine any number
+	// run at once; on the drivers a new one replaces the running one.
 	AsSplit = "split"
 	// AsVPN runs the tunnel through a network adapter for every app, routed
 	// by AllowedIPs. Any number run at once, each with its own addresses.

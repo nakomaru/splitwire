@@ -25,11 +25,16 @@ import (
 // ID is a user's UUID, which is the only credential.
 type ID [16]byte
 
+// String is the usual form of a UUID.
+func (id ID) String() string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
+}
+
 // ParseID reads the usual form of a UUID.
 func ParseID(s string) (id ID, err error) {
 	b, err := hex.DecodeString(strings.ReplaceAll(s, "-", ""))
 	if err != nil || len(b) != 16 {
-		return id, errors.New("VLESS: the ID is not a UUID")
+		return id, errors.New("the ID is not a UUID")
 	}
 	return ID(b), nil
 }

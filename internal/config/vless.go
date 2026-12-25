@@ -60,6 +60,8 @@ func (v *vlessLines) set(s *vless.Settings, key, val string) error {
 // tunnel, where the network sees them.
 var defaultDNS = []netip.Addr{netip.AddrFrom4([4]byte{1, 1, 1, 1}), netip.AddrFrom4([4]byte{1, 0, 0, 1})}
 
+var defaultRanges = []netip.Prefix{netip.PrefixFrom(netip.IPv4Unspecified(), 0), netip.PrefixFrom(netip.IPv6Unspecified(), 0)}
+
 // common fills in what the rest of SplitWire reads from a WireGuard
 // configuration.
 func (v *vlessLines) common(s *vless.Settings, name string) *conf.Config {
@@ -67,7 +69,7 @@ func (v *vlessLines) common(s *vless.Settings, name string) *conf.Config {
 		v.dns = defaultDNS
 	}
 	if len(v.ranges) == 0 {
-		v.ranges = []netip.Prefix{netip.PrefixFrom(netip.IPv4Unspecified(), 0), netip.PrefixFrom(netip.IPv6Unspecified(), 0)}
+		v.ranges = defaultRanges
 	}
 	return &conf.Config{
 		Name:      name,

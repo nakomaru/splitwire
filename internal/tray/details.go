@@ -71,6 +71,9 @@ type detailsControls struct {
 	// line beside Save shows it otherwise.
 	noteFits bool
 	probed   chan probeResult
+
+	// vless edits a tunnel to a VLESS server instead.
+	vless vlessControls
 }
 
 // probeResult is the outcome of an MTU test of a tunnel's path.
@@ -150,6 +153,7 @@ func (w *window) addDetails(f *form) {
 	f.setTip(d.private, "Leaves the local network's private ranges and multicast out of the tunnel. "+
 		"Private DNS servers stay in it.")
 
+	w.addVLESS(f)
 	d.note = f.add(&control{kind: kindLabel})
 	d.revert = f.add(&control{kind: kindButton, text: "Revert"})
 	d.save = f.add(&control{kind: kindButton, text: "Save", primary: true})
@@ -237,6 +241,8 @@ func (w *window) layoutDetails(x0, x1, y, bottom, by int32) {
 	y += h + s(6)
 	f.place(d.private, rect{x0 + lblW, y, x0 + lblW + f.toggleWidth(d.private), y + s(28)})
 
+	w.layoutVLESS(x0, x1, top-row-s(6), bottom)
+
 	sw := f.buttonWidth(d.save)
 	vw := f.buttonWidth(d.revert)
 	f.place(d.save, rect{x1 - sw, by, x1, by + bh})
@@ -249,6 +255,12 @@ func (w *window) layoutDetails(x0, x1, y, bottom, by int32) {
 func (w *window) showDetails(on bool) {
 	f := w.f
 	d := &w.det
+	vless := on && w.vlessTunnel()
+	w.showVLESS(vless)
+	for _, c := range []*control{d.note, d.revert, d.save} {
+		f.show(c, on)
+	}
+	on = on && !vless
 	iface := on && !d.peerPage
 	peer := on && d.peerPage && len(d.draft.Peers) > 0
 	for _, df := range d.fields {
@@ -271,7 +283,7 @@ func (w *window) showDetails(on bool) {
 		applies, _ = config.PrivateIPs(d.draft.Peers[d.peer].AllowedIPs)
 	}
 	f.show(d.private, applies)
-	for _, c := range []*control{d.segIface, d.segPeer, d.peerAdd, d.note, d.revert, d.save} {
+	for _, c := range []*control{d.segIface, d.segPeer, d.peerAdd} {
 		f.show(c, on)
 	}
 }
@@ -282,9 +294,11 @@ func (w *window) loadDetails() {
 	if d.forSel != w.sel {
 		d.forSel, d.peerPage, d.peer = w.sel, false, 0
 		w.f.setText(d.mtuNote, "")
+		d.vless.more = false
 	}
+	w.loadVLESS()
 	d.orig = config.Details{}
-	if w.cfg != nil {
+	if w.cfg != nil && w.cfg.VLESS == nil {
 		d.orig = config.DetailsOf(w.cfg)
 	}
 	d.draft = d.orig.Clone()
@@ -318,12 +332,21 @@ func (w *window) setField(df *detailField, text string) {
 
 func (w *window) detailsDirty() bool {
 	d := &w.det
-	return d.forSel != "" && d.forSel == w.sel && !d.draft.Equal(d.orig)
+	return d.forSel != "" && d.forSel == w.sel && w.detailsChanged()
+}
+
+func (w *window) detailsChanged() bool {
+	d := &w.det
+	if w.vlessTunnel() {
+		return d.vless.draft != d.vless.orig
+	}
+	return !d.draft.Equal(d.orig)
 }
 
 // updateDetails shows the peer selector, and reports whether the layout
 // needs to follow.
 func (w *window) updateDetails() bool {
+	w.updateVLESS()
 	f := w.f
 	d := &w.det
 	n := len(d.draft.Peers)
@@ -368,7 +391,12 @@ func (w *window) peerStats() string {
 func (w *window) checkDetails() {
 	f := w.f
 	d := &w.det
-	_, d.errs = d.draft.Clean()
+	problem := ""
+	if d.errs = nil; w.vlessTunnel() {
+		problem = w.checkVLESS()
+	} else {
+		_, d.errs = d.draft.Clean()
+	}
 	// Problems on the page in view come first.
 	slices.SortStableFunc(d.errs, func(a, b config.DetailError) int {
 		here := func(e config.DetailError) int {
@@ -404,12 +432,15 @@ func (w *window) checkDetails() {
 		w.showDetails(true)
 	}
 
-	dirty := !d.draft.Equal(d.orig)
+	if len(d.errs) > 0 {
+		problem = w.detailError(d.errs[0])
+	}
+	dirty := w.detailsChanged()
 	note := ""
 	switch {
-	case len(d.errs) > 0:
+	case problem != "":
 		d.note.color = labelError
-		note = w.detailError(d.errs[0])
+		note = problem
 	case d.mtuNote.text != "" && !d.noteFits:
 		d.note.color = d.mtuNote.color
 		note = d.mtuNote.text
@@ -419,12 +450,15 @@ func (w *window) checkDetails() {
 	case w.cfg != nil && len(w.cfg.Scripts()) > 0:
 		d.note.color = labelCaution
 		note = scriptsNote(w.cfg)
+	case w.cfg != nil && w.cfg.Disguise != nil:
+		d.note.color = labelSubtle
+		note = "The Text tab has its AmneziaWG settings."
 	}
 	f.setText(d.note, note)
 	if d.note.tip != note {
 		f.setTip(d.note, note)
 	}
-	f.enable(d.save, dirty && len(d.errs) == 0)
+	f.enable(d.save, dirty && problem == "")
 	f.enable(d.revert, dirty)
 }
 
@@ -449,6 +483,9 @@ func (w *window) detailError(e config.DetailError) string {
 
 // saveDetails writes the changed settings to the file, and reports success.
 func (w *window) saveDetails() bool {
+	if w.vlessTunnel() {
+		return w.saveVLESS()
+	}
 	d := &w.det
 	clean, errs := d.draft.Clean()
 	if len(errs) > 0 {
@@ -481,6 +518,9 @@ func (w *window) saveDetails() bool {
 // detailsCommand handles the Details tab's controls, and reports whether c
 // is one of them.
 func (w *window) detailsCommand(c *control, code uint16) bool {
+	if w.vlessCommand(c, code) {
+		return true
+	}
 	f := w.f
 	d := &w.det
 	for _, df := range d.fields {
@@ -513,9 +553,9 @@ func (w *window) detailsCommand(c *control, code uint16) bool {
 		}
 		f.popupUnder(d.segPeer, items)
 	case d.privShow:
-		w.toggleShown(d.privShow, d.priv)
+		w.toggleShown(d.privShow, d.priv.c, "the key")
 	case d.pskShow:
-		w.toggleShown(d.pskShow, d.psk)
+		w.toggleShown(d.pskShow, d.psk.c, "the key")
 	case d.privNew:
 		w.newPrivateKey()
 	case d.pskNew:
@@ -559,15 +599,16 @@ func (w *window) detailsPage(peerPage bool, peer int) {
 	w.update()
 }
 
-// toggleShown shows or hides the characters of a key's edit box.
-func (w *window) toggleShown(icon *control, df *detailField) {
+// toggleShown shows or hides the characters of the edit box of a secret,
+// called what in the icon's tip.
+func (w *window) toggleShown(icon, edit *control, what string) {
 	hidden := icon.glyph == glyphView
-	ch, glyph, tip := uintptr(0), rune(glyphHide), "Hide the key"
+	ch, glyph, tip := uintptr(0), rune(glyphHide), "Hide "+what
 	if !hidden {
-		ch, glyph, tip = passwordChar, glyphView, "Show the key"
+		ch, glyph, tip = passwordChar, glyphView, "Show "+what
 	}
-	procSendMessageW.Call(df.c.hwnd, emSetPasswordChar, ch, 0)
-	procInvalidateRect.Call(df.c.hwnd, 0, 1)
+	procSendMessageW.Call(edit.hwnd, emSetPasswordChar, ch, 0)
+	procInvalidateRect.Call(edit.hwnd, 0, 1)
 	icon.glyph = glyph
 	w.f.setTip(icon, tip)
 	w.f.invalidate(icon)
