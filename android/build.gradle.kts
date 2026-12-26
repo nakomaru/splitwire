@@ -1,3 +1,11 @@
+// AGP 9 compiles Kotlin itself with the Kotlin Gradle plugin it depends on (2.2.10 for AGP 9.5.3); the classpath entry
+// raises it to the version that ba-companion's build uses too, so that one copy serves both.
+buildscript {
+    dependencies {
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0")
+    }
+}
+
 plugins {
     id("com.android.application") version "9.5.3" apply false
 }

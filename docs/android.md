@@ -16,7 +16,9 @@ cd android
 The APK is `app\outputs\apk\release\app-release.apk` in
 `%LOCALAPPDATA%\coding_bench\splitwire\build\android\main`. A Gradle task
 builds the engine first, with `go` from the `PATH`; it needs no NDK, because
-the engine has no C code. `adb install -r <file>` puts the APK on a phone.
+the engine has no C code. `--project-cache-dir=<folder>` keeps Gradle's own
+cache out of the repository too. `adb install -r <file>` puts the APK on a
+phone.
 Android updates an app only from the same signing key, which is the debug key
 that the Android tools made on that computer.
 
