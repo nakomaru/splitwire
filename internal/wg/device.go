@@ -453,7 +453,9 @@ func (d *Device) deliver(j *job) {
 			continue
 		}
 		p := m.keys.peer
-		p.received(m.keys, len(m.b), len(m.plain) > 0, j.src, now)
+		if !p.received(m.keys, len(m.b), len(m.plain) > 0, j.src, now) {
+			continue
+		}
 		if len(m.plain) == 0 {
 			continue
 		}

@@ -398,13 +398,14 @@ func (p *Peer) gotCookie(b []byte) {
 	}
 }
 
-// received notes a genuine message of n bytes in session k.
-func (p *Peer) received(k *keypair, n int, data bool, src netip.AddrPort, now time.Time) {
+// received notes a genuine message of n bytes in session k, and reports
+// false when the session is too old for it to count.
+func (p *Peer) received(k *keypair, n int, data bool, src netip.AddrPort, now time.Time) bool {
 	p.rx.Add(uint64(n))
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.stopped {
-		return
+	if p.stopped || now.Sub(k.created) >= rejectAfter {
+		return false
 	}
 	p.endpoint = src
 	p.unanswered = time.Time{}
@@ -422,6 +423,7 @@ func (p *Peer) received(k *keypair, n int, data bool, src netip.AddrPort, now ti
 	if k == p.current && k.initiator && now.Sub(k.created) > rejectAfter-keepaliveTimeout-rekeyTimeout {
 		p.initiate(now, false)
 	}
+	return true
 }
 
 // deadline is when the peer next has something to do, or zero.

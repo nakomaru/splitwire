@@ -182,6 +182,28 @@ func TestRekey(t *testing.T) {
 	exchange(t, a, b, fromA, fromB)
 }
 
+// A session past its time takes nothing in, even while the other end goes
+// on with it.
+func TestOldSession(t *testing.T) {
+	a, b, fromA, fromB := twoOurs(t, Disguise{})
+	exchange(t, a, b, fromA, fromB)
+	p := b.Peers()[0]
+	p.mu.Lock()
+	for _, k := range []*keypair{p.current, p.previous, p.next} {
+		if k != nil {
+			k.created = k.created.Add(-rejectAfter)
+		}
+	}
+	p.mu.Unlock()
+	late := datagram(addrA, addrB, 1, 10)
+	a.Send([][]byte{late})
+	select {
+	case got := <-fromA.pkts:
+		t.Errorf("an expired session delivered %d bytes", len(got))
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
 func TestReplay(t *testing.T) {
 	var r replay
 	seen := make(map[uint64]bool)
