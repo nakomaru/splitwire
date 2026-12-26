@@ -110,7 +110,7 @@ func TestErrorLine(t *testing.T) {
 		line int
 		msg  string
 	}{
-		{head + "MTU = nope\n", 3, `"nope" is not a number`},
+		{head + "MTU = nope\n", 3, `MTU is a number from 576 to 65535, not "nope"`},
 		{head + "Address = 10.0.0.300/32\n", 3, ""},
 		{head + "[SplitWire]\nMode = sideways\n", 4, ""},
 	} {

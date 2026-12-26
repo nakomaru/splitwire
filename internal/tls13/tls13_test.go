@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -229,6 +230,11 @@ func TestOpenSSL(t *testing.T) {
 	bin, err := exec.LookPath("openssl")
 	if err != nil {
 		t.Skip("no openssl here")
+	}
+	if about, _ := exec.Command(bin, "version", "-p").Output(); runtime.GOOS == "windows" && !bytes.Contains(about, []byte("Cygwin")) {
+		// Only Git's, a Cygwin program, reads its commands from a pipe.
+		// The others look at the console alone.
+		t.Skipf("%s takes no commands from a test: %s", bin, about)
 	}
 	key := ecdsaKey(t)
 	cert, pool := certificate(t, key)
