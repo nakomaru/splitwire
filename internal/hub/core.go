@@ -74,7 +74,8 @@ func (h *Core) AddStreams(t Tunnel, c tunnel.Streams) error {
 }
 
 // Reserve has the rules count a tunnel that is not connected yet, so that
-// what it is for waits instead of going another way.
+// what it is for waits instead of going another way. The rules keep it even
+// when the system does not follow them, which the error says.
 func (h *Core) Reserve(t Tunnel) error {
 	return h.add(member{Tunnel: t}, func() error { return nil })
 }
@@ -92,16 +93,29 @@ func (h *Core) add(m member, enter func() error) error {
 	if err := enter(); err != nil {
 		return err
 	}
+	var reserved Tunnel
 	if i >= 0 {
+		reserved = h.tunnels[i].Tunnel
 		h.tunnels[i] = m
 	} else {
 		h.tunnels = append(h.tunnels, m)
 	}
-	if err := h.applyLocked(); err != nil {
+	err := h.applyLocked()
+	switch {
+	case err == nil || m.close == nil:
+		return err
+	case i < 0:
 		h.removeLocked(m.Name)
 		return err
 	}
-	return nil
+	// What the tunnel is for waits again, and does not leave another way.
+	h.tunnels[i] = member{Tunnel: reserved}
+	h.engine.Remove(m.Name)
+	m.end()
+	if again := h.applyLocked(); again != nil {
+		log.Printf("Engine: %v", again)
+	}
+	return err
 }
 
 // Up brings the tunnel c describes into the hub, for the apps its mode

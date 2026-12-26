@@ -118,8 +118,10 @@ flow looks up the app and asks the rules for an outbound, away from the
 packet loop: the packets that arrive meanwhile wait in the flow. Later
 packets cost one map lookup.
 
-A flow keeps its outbound for its whole life. A rule change applies to new
-flows, and ends the flows whose outbound is gone.
+A flow keeps its outbound while the rules stay the same. A change of the
+rules, or a tunnel that connects or goes, ends the flows that belong
+elsewhere from then on, and the app's next packet starts them anew. A
+blocked app therefore gets through as soon as its tunnel is up.
 
 ## Apps
 
@@ -127,6 +129,15 @@ The engine asks Windows which process owns a flow's local port. A rule
 matches the process or any of its ancestors, so a launcher covers its games,
 also after it has closed. The engine looks at the running processes once a
 second, so it misses a launcher that lives shorter than that.
+
+When Windows fails to name the app of a TCP or UDP flow, and an include
+tunnel's apps would not go direct to the same place, the flow is blocked and
+the log says so. The engine asks again when the app goes on trying.
+Unrelated apps can be hit too. Two kinds of flow have no app even when
+Windows answers, and follow the rules for apps that are on no list: pings,
+and what no socket of the computer owns, as with a virtual machine behind
+its address translation. A chosen app's pings therefore go outside its
+tunnel, and so would a datagram whose socket closes before the engine looks.
 
 Most DNS queries come from the Windows DNS service on behalf of other
 processes, so rules cannot tell apps apart by them. The engine answers DNS
@@ -157,7 +168,11 @@ never fall back into the adapter.
 ## Failure
 
 - While the process runs and a tunnel is down, the flows its rules give it
-  are blocked, never sent direct.
+  are blocked, never sent direct. That also holds when Windows refuses a
+  route as the tunnel connects.
+- On Android and OpenWrt, a tunnel whose configuration has a problem may be
+  for anything. With the kill switch on, everything that no other tunnel
+  takes is blocked until the tunnel is corrected or turned off.
 - When the process dies, Windows removes the adapter and its routes, and
   apps use the physical network. The kill switch, whose filters outlive a
   crash only if they are persistent, decides whether that is allowed.

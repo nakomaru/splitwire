@@ -34,10 +34,10 @@ const (
 
 // Find implements vnet.AppFinder. The device comes first by address, then
 // by hardware address, then by name.
-func (d *devices) Find(_ uint8, src, _ netip.AddrPort) route.App {
+func (d *devices) Find(_ uint8, src, _ netip.AddrPort) (route.App, bool) {
 	a := src.Addr()
 	if a == adapter4 || a == adapter6 {
-		return route.App{Paths: []string{Self}}
+		return route.App{Paths: []string{Self}}, true
 	}
 	ids := []string{a.String()}
 	d.mu.Lock()
@@ -53,7 +53,7 @@ func (d *devices) Find(_ uint8, src, _ netip.AddrPort) route.App {
 			ids = append(ids, n)
 		}
 	}
-	return route.App{Paths: ids}
+	return route.App{Paths: ids}, true
 }
 
 func (d *devices) refresh() {

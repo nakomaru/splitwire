@@ -20,8 +20,8 @@ import (
 // devices finds a network's computers by their addresses.
 type devices struct{}
 
-func (devices) Find(_ uint8, src, _ netip.AddrPort) route.App {
-	return route.App{Paths: []string{src.Addr().String()}}
+func (devices) Find(_ uint8, src, _ netip.AddrPort) (route.App, bool) {
+	return route.App{Paths: []string{src.Addr().String()}}, true
 }
 
 // lan collects what the engine sends to the computers of a network.

@@ -213,7 +213,7 @@ func split(dir, dll string) error {
 	const looks = 300
 	begin, right := time.Now(), 0
 	for range looks {
-		if a := f.Find(6, src, dst); a.PID == uint32(os.Getpid()) {
+		if a, _ := f.Find(6, src, dst); a.PID == uint32(os.Getpid()) {
 			right++
 		}
 	}

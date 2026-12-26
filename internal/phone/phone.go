@@ -117,11 +117,12 @@ type Phone struct {
 	// lists them.
 	include bool
 	apps    []string
-	broken  []State // tunnels whose configuration cannot be read
 }
 
 // Serve runs the engine until the app closes c.
-func Serve(c *net.UnixConn) error {
+func Serve(c *net.UnixConn) error { return open(c).serve() }
+
+func open(c *net.UnixConn) *Phone {
 	p := &Phone{c: c, dev: link.NewSwitch(hub.DefaultMTU), asks: make(map[uint64]chan []string), holding: true}
 	// The system keeps the app's own sockets, and with them this
 	// process's, out of the VPN.
@@ -131,6 +132,10 @@ func Serve(c *net.UnixConn) error {
 		Direct: &tunnel.Direct{}, Apps: p, DNS: dns, Logf: log.Printf})
 	p.core = hub.NewCore(physical, engine, dns, hub.Options{}, p.apply)
 	p.runner = hub.NewRunner(p.core, p.tell)
+	return p
+}
+
+func (p *Phone) serve() error {
 	defer func() {
 		p.runner.Close()
 		p.core.Close()
@@ -156,7 +161,23 @@ func Serve(c *net.UnixConn) error {
 func (p *Phone) listen() error {
 	var buf []byte
 	var fds []int
+	// Settings can take a while, as a tunnel that ends says goodbye first.
+	// The app's answers to questions do not wait for them.
+	slow, over := make(chan Order, 64), make(chan struct{})
+	go func() {
+		defer close(over)
+		for o := range slow {
+			if o.Op == "network" {
+				p.core.Physical.Set(o.Servers, o.V6)
+				p.runner.Moved()
+			} else {
+				p.set(&o)
+			}
+		}
+	}()
 	defer func() {
+		close(slow)
+		<-over
 		for _, fd := range fds {
 			unix.Close(fd)
 		}
@@ -188,6 +209,10 @@ func (p *Phone) listen() error {
 				return fmt.Errorf("an order of the app: %w", err)
 			}
 			buf = append(buf[:0], rest...)
+			if o.Op == "settings" || o.Op == "network" {
+				slow <- o
+				continue
+			}
 			fd := -1
 			if o.Op == "tun" && len(fds) > 0 {
 				fd, fds = fds[0], fds[1:]
@@ -223,9 +248,6 @@ func (p *Phone) obey(o *Order, fd int) {
 			delete(p.asks, o.ID)
 		}
 		p.mu.Unlock()
-	case "network":
-		p.core.Physical.Set(o.Servers, o.V6)
-		p.runner.Moved()
 	case "tun":
 		p.mu.Lock()
 		late := o.Serial != p.serial
@@ -247,8 +269,6 @@ func (p *Phone) obey(o *Order, fd int) {
 			return
 		}
 		p.dev.Set(d)
-	case "settings":
-		p.set(o)
 	}
 }
 
@@ -270,13 +290,13 @@ func (p *Phone) set(o *Order) {
 	}
 	opts.Direct = d.Prefixes
 	var want []hub.Wanted
-	var broken []State
 	var apps []string
 	include := true
 	for _, t := range o.Tunnels {
 		c, err := parse(t.Name, t.Text)
 		if err != nil {
-			broken = append(broken, State{Name: t.Name, State: hub.StateFailed, Error: err.Error()})
+			want = append(want, hub.Wanted{Name: t.Name, Err: err, Key: t.Text})
+			include = include && !o.KillSwitch // it may be for every app
 			continue
 		}
 		include = include && c.Mode == config.ModeInclude
@@ -286,7 +306,7 @@ func (p *Phone) set(o *Order) {
 	slices.Sort(apps)
 	p.mu.Lock()
 	p.holding = true
-	p.include, p.apps, p.broken = include, slices.Compact(apps), broken
+	p.include, p.apps = include, slices.Compact(apps)
 	p.mu.Unlock()
 	if err := p.core.SetOptions(opts); err != nil {
 		log.Print(err)
@@ -344,9 +364,7 @@ func (p *Phone) report(r *Report) {
 
 // tell reports the tunnels' states.
 func (p *Phone) tell() {
-	p.mu.Lock()
-	all := slices.Clone(p.broken)
-	p.mu.Unlock()
+	var all []State
 	for _, s := range p.runner.States() {
 		t := State{Name: s.Name, State: s.State, Error: s.Error}
 		if !s.Since.IsZero() {
@@ -367,7 +385,7 @@ func (p *Phone) tell() {
 
 // Find implements vnet.AppFinder: only the app may ask the system who owns a
 // connection.
-func (p *Phone) Find(proto uint8, src, dst netip.AddrPort) route.App {
+func (p *Phone) Find(proto uint8, src, dst netip.AddrPort) (route.App, bool) {
 	answer := make(chan []string, 1)
 	p.mu.Lock()
 	p.asked++
@@ -377,11 +395,11 @@ func (p *Phone) Find(proto uint8, src, dst netip.AddrPort) route.App {
 	p.report(&Report{Op: "who", ID: id, Proto: proto, Src: src.String(), Dst: dst.String()})
 	select {
 	case packages := <-answer:
-		return route.App{Paths: packages}
+		return route.App{Paths: packages}, len(packages) > 0
 	case <-time.After(2 * time.Second):
 		p.mu.Lock()
 		delete(p.asks, id)
 		p.mu.Unlock()
-		return route.App{}
+		return route.App{}, false
 	}
 }

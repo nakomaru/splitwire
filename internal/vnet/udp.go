@@ -53,7 +53,7 @@ var datagrams = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &
 // sendUDP passes on the datagram p.
 func (e *Engine) sendUDP(f *flow, o *outbound, p *packet.Packet) {
 	k := udpKey{f.key.SrcAddr(), o}
-	to := tunnel.Target{Addr: f.key.DstAddr(), Host: f.host}
+	to := tunnel.Target{Addr: f.key.DstAddr(), Host: f.to.Host}
 	e.udp.mu.Lock()
 	a := e.udp.m[k]
 	if a == nil {

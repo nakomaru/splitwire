@@ -26,6 +26,9 @@ type Tunnel struct {
 	// those.
 	DNS     []netip.Addr
 	Domains []string
+	// Unread is set when nothing but the name is known, because the
+	// configuration has a problem.
+	Unread bool
 }
 
 func (t *Tunnel) hasDefault() bool {
@@ -73,7 +76,7 @@ var (
 func makePlan(tunnels []Tunnel, o Options, servers []netip.Addr) Plan {
 	var p Plan
 	p.policy = route.Policy{Direct: o.Direct, LocalDirect: true, Strict: o.KillSwitch}
-	everything, include, full := false, false, false
+	everything, include, full, unread := false, false, false, false
 	var ranges []netip.Prefix
 	// Between tunnels with the same range, one that leaves apps out comes
 	// first: the apps it leaves out then go to the other.
@@ -89,6 +92,10 @@ func makePlan(tunnels []Tunnel, o Options, servers []netip.Addr) Plan {
 	})
 	for i := range tunnels {
 		t := &tunnels[i]
+		if t.Unread {
+			unread = true
+			continue
+		}
 		p.policy.Tunnels = append(p.policy.Tunnels, route.Tunnel{Name: t.Name, Split: t.Split, Apps: route.NewApps(t.Apps), Ranges: t.Ranges, Hosts: t.Hosts})
 		if t.Split == route.Include {
 			// Only the default route is for the listed apps alone. Ranges
@@ -107,6 +114,12 @@ func makePlan(tunnels []Tunnel, o Options, servers []netip.Addr) Plan {
 			full, everything = true, true
 		}
 		ranges = append(ranges, t.Ranges...)
+	}
+	if unread && o.KillSwitch {
+		// The tunnel may be for anything, so what no other one takes is
+		// blocked until its configuration is put right.
+		p.policy.Tunnels = append(p.policy.Tunnels, route.Tunnel{Name: route.Block, Ranges: []netip.Prefix{all4, all6}})
+		full, everything = true, true
 	}
 	// The kill switch covers the local network too, unless it is allowed.
 	if full && o.KillSwitch && !o.AllowLAN {

@@ -66,21 +66,26 @@ func NewFinder() *Finder {
 // Close stops the finder.
 func (f *Finder) Close() { close(f.stop); f.done.Wait() }
 
-// Find names the program that owns the flow from src to dst.
-func (f *Finder) Find(proto uint8, src, dst netip.AddrPort) route.App {
-	pid := f.pid(proto, src, dst)
+// Find names the program that owns the flow from src to dst, and reports
+// false when Windows failed to tell. A flow that no socket here owns has an
+// App without paths: it comes from a virtual machine, or from a socket that
+// closed at once.
+func (f *Finder) Find(proto uint8, src, dst netip.AddrPort) (route.App, bool) {
+	pid, ok := f.pid(proto, src, dst)
 	if pid == 0 {
-		return route.App{}
+		return route.App{}, ok
 	}
 	a, ok := f.tree.app(pid)
 	if !ok {
 		f.refresh()
-		a, _ = f.tree.app(pid)
+		a, ok = f.tree.app(pid)
 	}
-	return a
+	return a, ok
 }
 
-func (f *Finder) pid(proto uint8, src, dst netip.AddrPort) uint32 {
+// pid is the owner's process, or 0 for none. It reports false when a table
+// could not be read.
+func (f *Finder) pid(proto uint8, src, dst netip.AddrPort) (uint32, bool) {
 	v6, kind := src.Addr().Is6(), 0
 	if v6 {
 		kind = 1
@@ -88,11 +93,11 @@ func (f *Finder) pid(proto uint8, src, dst netip.AddrPort) uint32 {
 	switch proto {
 	case packet.TCP:
 		t := f.owners[kind].get(func() map[owner]uint32 { return tcpOwners(v6) })
-		return t[owner{src, dst}]
+		return t[owner{src, dst}], t != nil
 	case packet.UDP:
 		t := f.owners[2+kind].get(func() map[owner]uint32 { return udpOwners(v6) })
-		if p := t[owner{local: src}]; p != 0 {
-			return p
+		if p := t[owner{local: src}]; p != 0 || t == nil {
+			return p, t != nil
 		}
 		// Most sockets do not name an address.
 		any := netip.IPv4Unspecified()
@@ -100,17 +105,17 @@ func (f *Finder) pid(proto uint8, src, dst netip.AddrPort) uint32 {
 			any = netip.IPv6Unspecified()
 		}
 		if p := t[owner{local: netip.AddrPortFrom(any, src.Port())}]; p != 0 || v6 {
-			return p
+			return p, true
 		}
 		// An IPv6 socket can carry IPv4 too, and then only its own table
 		// shows it.
 		t = f.owners[3].get(func() map[owner]uint32 { return udpOwners(true) })
-		return t[owner{local: netip.AddrPortFrom(netip.IPv6Unspecified(), src.Port())}]
+		return t[owner{local: netip.AddrPortFrom(netip.IPv6Unspecified(), src.Port())}], t != nil
 	}
-	return 0
+	return 0, true
 }
 
-// table reads one of the tables that iphlpapi has.
+// table reads one of the tables that iphlpapi has, or returns nil.
 func table(p *windows.LazyProc, v6 bool, class uintptr) []byte {
 	family := uintptr(windows.AF_INET)
 	if v6 {
@@ -147,6 +152,9 @@ func port(b []byte) uint16 { return binary.BigEndian.Uint16(b) }
 
 func tcpOwners(v6 bool) map[owner]uint32 {
 	b := table(getExtendedTCPTable, v6, tableOwnerPIDAll)
+	if b == nil {
+		return nil
+	}
 	m := make(map[owner]uint32)
 	if v6 {
 		// MIB_TCP6ROW_OWNER_PID: local address, scope and port, the same
@@ -168,6 +176,9 @@ func tcpOwners(v6 bool) map[owner]uint32 {
 
 func udpOwners(v6 bool) map[owner]uint32 {
 	b := table(getExtendedUDPTable, v6, tableOwnerPIDUDP)
+	if b == nil {
+		return nil
+	}
 	m := make(map[owner]uint32)
 	if v6 {
 		// MIB_UDP6ROW_OWNER_PID: address, scope, port, owner.

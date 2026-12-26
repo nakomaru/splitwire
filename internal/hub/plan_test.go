@@ -29,6 +29,7 @@ func TestPlan(t *testing.T) {
 	game := Tunnel{Name: "game", Split: route.Include, Apps: []string{`C:\game.exe`}, Ranges: prefixes("0.0.0.0/0", "::/0"), DNS: addrs("10.5.0.1")}
 	home := Tunnel{Name: "home", Split: route.Include, Apps: []string{`C:\tv.exe`}, Ranges: prefixes("0.0.0.0/0", "10.7.0.0/16")}
 	rest := Tunnel{Name: "rest", Split: route.Exclude, Apps: []string{`C:\left.exe`}, Ranges: prefixes("0.0.0.0/0")}
+	unread := Tunnel{Name: "unread", Unread: true}
 	bare := Tunnel{Name: "bare", Ranges: prefixes("10.8.0.0/16")}
 	direct := prefixes("203.0.113.0/24")
 	for _, test := range []struct {
@@ -53,6 +54,10 @@ func TestPlan(t *testing.T) {
 			map[[2]string]string{{`C:\tv.exe`, "1.1.1.1"}: "home", {"", "10.7.0.1"}: "home", {"", "1.1.1.1"}: route.Direct}},
 		{"exclude beside a VPN", []Tunnel{full, rest}, 25, map[string]string{"": "full"},
 			map[[2]string]string{{`C:\left.exe`, "1.1.1.1"}: "full", {"", "1.1.1.1"}: "rest"}},
+		{"unread", []Tunnel{unread}, 25, nil,
+			map[[2]string]string{{"", "1.1.1.1"}: route.Block, {"", "192.168.1.5"}: route.Direct, {"", "203.0.113.5"}: route.Direct}},
+		{"unread beside others", []Tunnel{unread, rest, game}, 2, map[string]string{"": "game"},
+			map[[2]string]string{{"", "1.1.1.1"}: "rest", {`C:\game.exe`, "1.1.1.1"}: "game", {`C:\left.exe`, "1.1.1.1"}: route.Block}},
 	} {
 		p := makePlan(test.tunnels, Options{KillSwitch: true, AllowLAN: true, Direct: direct}, lan)
 		if len(p.Routes) != test.routes {
@@ -79,9 +84,40 @@ func TestPlan(t *testing.T) {
 			}
 		}
 	}
+	if p := makePlan([]Tunnel{unread}, Options{}, lan); len(p.Routes) != 0 {
+		t.Errorf("without the kill switch a tunnel with a problem plans %v", p.Routes)
+	}
 	p := makePlan([]Tunnel{full}, Options{KillSwitch: true}, lan)
 	f := route.Flow{Dst: netip.MustParseAddrPort("192.168.1.5:80")}
 	if got := route.Compile(p.policy).Decide(&f); got != "full" {
 		t.Errorf("the local network goes %s, though it is not allowed", got)
+	}
+}
+
+// A connection whose app the system fails to name stays out of the open only
+// where one of a listed app's would.
+func TestPlanUnnamed(t *testing.T) {
+	game := Tunnel{Name: "game", Split: route.Include, Apps: []string{"game"}, Ranges: prefixes("0.0.0.0/0")}
+	rest := Tunnel{Name: "rest", Split: route.Exclude, Apps: []string{"left"}, Ranges: prefixes("0.0.0.0/0")}
+	full := Tunnel{Name: "full", Ranges: prefixes("0.0.0.0/0")}
+	direct := prefixes("203.0.113.0/24")
+	for _, test := range []struct {
+		name    string
+		tunnels []Tunnel
+		o       Options
+		to      string
+		want    string
+	}{
+		{"include", []Tunnel{game}, Options{}, "1.1.1.1", route.Block},
+		{"local", []Tunnel{game}, Options{}, "192.168.1.5", route.Direct},
+		{"always direct", []Tunnel{game}, Options{Direct: direct}, "203.0.113.5", route.Block},
+		{"another tunnel", []Tunnel{game, full}, Options{}, "1.1.1.1", "full"},
+		{"exclude", []Tunnel{rest}, Options{Direct: direct}, "203.0.113.5", route.Direct},
+	} {
+		p := makePlan(test.tunnels, test.o, nil)
+		f := route.Flow{Dst: netip.AddrPortFrom(netip.MustParseAddr(test.to), 443), Unnamed: true}
+		if got := route.Compile(p.policy).Decide(&f); got != test.want {
+			t.Errorf("%s: %s, want %s", test.name, got, test.want)
+		}
 	}
 }

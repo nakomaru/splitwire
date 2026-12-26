@@ -18,9 +18,11 @@ import (
 	"splitwire/internal/tunnel"
 )
 
-// AppFinder names the program that owns a flow of this computer.
+// AppFinder names the program that owns a flow of this computer. It reports
+// false when the system failed to tell. An App without paths beside true
+// means that no program here owns the flow, as with a virtual machine's.
 type AppFinder interface {
-	Find(proto uint8, src, dst netip.AddrPort) route.App
+	Find(proto uint8, src, dst netip.AddrPort) (route.App, bool)
 }
 
 // Config describes an engine.
@@ -56,6 +58,8 @@ type Engine struct {
 
 	udp udpTable
 	nat nat
+	// told is when unnamed last reported, in Unix seconds.
+	told atomic.Int64
 
 	// What follows belongs to the goroutine that reads the device.
 	frags   packet.Reassembler
@@ -118,8 +122,29 @@ func New(cfg Config) *Engine {
 
 func (e *Engine) toApp(pkt []byte) { e.cfg.Device.Write(pkt) }
 
-// SetPolicy applies rules to flows from now on.
-func (e *Engine) SetPolicy(p route.Policy) { e.rules.Store(route.Compile(p)) }
+// SetPolicy applies rules to every flow. One that they send another way
+// ends, and what its app sends next starts it anew.
+func (e *Engine) SetPolicy(p route.Policy) {
+	e.rules.Store(route.Compile(p))
+	e.review()
+}
+
+// review ends the flows that belong elsewhere by now.
+func (e *Engine) review() {
+	rules := e.rules.Load()
+	e.flows.each(func(f *flow) bool {
+		k := f.kind.Load()
+		if k == kindPending {
+			return true // decide looks again when it is through
+		}
+		o := e.outbound(rules.Decide(&f.to))
+		if f.out.Load() == o {
+			return true
+		}
+		f.end()
+		return false
+	})
+}
 
 // AddPackets adds a tunnel that carries packets.
 func (e *Engine) AddPackets(name string, t tunnel.Packets) error {
@@ -301,16 +326,41 @@ func (e *Engine) open(p *packet.Packet) *flow {
 // decide finds the outbound of f and lets its packets go.
 func (e *Engine) decide(f *flow) {
 	k := f.key
-	rf := route.Flow{Dst: k.DstAddr()}
+	f.to.Dst = k.DstAddr()
 	if e.cfg.Apps != nil {
-		rf.App = e.cfg.Apps.Find(k.Proto, k.SrcAddr(), k.DstAddr())
+		app, ok := e.cfg.Apps.Find(k.Proto, k.SrcAddr(), k.DstAddr())
+		// Pings have no owner on any system.
+		f.to.App, f.to.Unnamed = app, !ok && (k.Proto == packet.TCP || k.Proto == packet.UDP)
 	}
 	if e.cfg.DNS != nil {
-		rf.Host = e.cfg.DNS.HostOf(rf.Dst.Addr())
+		f.to.Host = e.cfg.DNS.HostOf(f.to.Dst.Addr())
 	}
-	name := e.rules.Load().Decide(&rf)
+	rules := e.rules.Load()
+	name := rules.Decide(&f.to)
 	o := e.outbound(name)
-	f.host = rf.Host
+	if name == route.Block && f.to.Unnamed {
+		e.unnamed(f.to.Dst)
+	}
+	e.settle(f, o)
+	if e.rules.Load() != rules || e.outbound(name) != o {
+		// They changed after it was decided, so review may have passed the
+		// flow by.
+		e.flows.drop(f)
+	}
+}
+
+// unnamed reports a blocked flow whose app the system did not tell, once in
+// a while.
+func (e *Engine) unnamed(to netip.AddrPort) {
+	now := time.Now().Unix()
+	if last := e.told.Load(); now-last >= 10 && e.told.CompareAndSwap(last, now) {
+		e.cfg.Logf("Blocked a connection to %s: the system failed to say which app opened it, and it may be one that belongs in a tunnel", to)
+	}
+}
+
+// settle has f go through o, which is nil to block it.
+func (e *Engine) settle(f *flow, o *outbound) {
+	k := f.key
 	switch {
 	case o == nil:
 		// Blocked, or for a tunnel that is not up.

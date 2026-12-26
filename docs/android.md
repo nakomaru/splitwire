@@ -47,7 +47,11 @@ leaves outside the VPN, also none of the apps that a split keeps out.
   adapter whenever the tunnels need other routes or apps.
 - While every running tunnel is for chosen apps, Android itself keeps all
   other apps out of the VPN, and their packets never reach the engine.
-- For other splits the engine asks the app who owns each new connection.
+- For other splits the engine asks the app who owns each new connection. If
+  Android doesn't say within two seconds while a tunnel is for chosen apps,
+  the connection is blocked instead of leaving outside the tunnel.
+- With the kill switch on, a tunnel whose text has a mistake blocks what no
+  other tunnel takes until it is corrected or turned off.
 - When the engine stops by accident, the adapter stays and blocks what it
   carried until the engine is back.
 

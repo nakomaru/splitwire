@@ -82,14 +82,14 @@ func (a *apps) port(name string) uint16 {
 	return a.next
 }
 
-func (a *apps) Find(_ uint8, src, _ netip.AddrPort) route.App {
+func (a *apps) Find(_ uint8, src, _ netip.AddrPort) (route.App, bool) {
 	time.Sleep(time.Millisecond) // the system takes a moment
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if n := a.ports[src.Port()]; n != "" {
-		return route.App{Paths: []string{n, `C:\Windows\explorer.exe`}}
+		return route.App{Paths: []string{n, `C:\Windows\explorer.exe`}}, true
 	}
-	return route.App{}
+	return route.App{}, false
 }
 
 // world answers every connection and datagram with its name first and what

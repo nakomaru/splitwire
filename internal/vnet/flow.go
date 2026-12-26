@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"splitwire/internal/packet"
+	"splitwire/internal/route"
 )
 
 // What becomes of a flow's packets.
@@ -28,7 +29,8 @@ type flow struct {
 	e    *Engine
 	kind atomic.Uint32
 	out  atomic.Pointer[outbound]
-	host string
+	// to is what the rules decided on.
+	to route.Flow
 	// used is the table's clock when a packet last passed.
 	used atomic.Int64
 	// over is set once a TCP connection has ended.
@@ -189,18 +191,33 @@ func (t *table) add(f *flow) bool {
 	return true
 }
 
+// drop takes f out and ends it.
+func (t *table) drop(f *flow) {
+	s := &t.shards[t.shard(&f.key)]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m[f.key] == f {
+		t.outLocked(f)
+		f.end()
+	}
+}
+
+func (t *table) outLocked(f *flow) {
+	delete(t.shards[t.shard(&f.key)].m, f.key)
+	t.count.Add(-1)
+	if t.gone != nil {
+		t.gone(f)
+	}
+}
+
 // each calls keep with every flow and drops those it returns false for.
 func (t *table) each(keep func(*flow) bool) {
 	for i := range t.shards {
 		s := &t.shards[i]
 		s.mu.Lock()
-		for k, f := range s.m {
+		for _, f := range s.m {
 			if !keep(f) {
-				delete(s.m, k)
-				t.count.Add(-1)
-				if t.gone != nil {
-					t.gone(f)
-				}
+				t.outLocked(f)
 			}
 		}
 		s.mu.Unlock()
@@ -222,9 +239,14 @@ func (e *Engine) sweep() {
 			now := e.flows.clock.Add(int64(sweepEvery / time.Second))
 			e.flows.each(func(f *flow) bool {
 				silent := time.Duration(now-f.used.Load()) * time.Second
-				if f.kind.Load() == kindStream {
+				switch f.kind.Load() {
+				case kindStream:
 					// Its connection says when it is over.
 					return e.tcp.Has(f.key) || silent < idleOver
+				case kindBlocked:
+					if f.to.Unnamed {
+						return false // the system may name the app next time
+					}
 				}
 				return silent < f.limit()
 			})

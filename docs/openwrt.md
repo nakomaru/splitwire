@@ -71,7 +71,9 @@ that stay the same stay connected.
   go to the engine, which passes them to the tunnel for everyone, or to the
   internet connection's servers.
 - A tunnel that is not connected blocks what it is for. With the kill switch
-  on, traffic also stays blocked while the engine restarts after a crash.
+  on, traffic also stays blocked while the engine restarts after a crash, and
+  so does everything that no other tunnel takes while a tunnel's settings or
+  file have a problem. The system log names the problem.
 
 ## Limits
 

@@ -30,8 +30,8 @@ type Settings struct {
 const Self = "router"
 
 // Load reads the configuration file at path, and the tunnels it names from
-// the folder dir. A tunnel with a problem is left out, and comes back as an
-// error beside the settings of the others.
+// the folder dir. A tunnel with a problem comes back as an error too, beside
+// the settings of the others.
 func Load(path, dir string) (*Settings, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -65,7 +65,7 @@ func Load(path, dir string) (*Settings, error) {
 			w, err := loadTunnel(c, dir)
 			if err != nil {
 				problems = append(problems, fmt.Errorf("%s: %w", c.name, err))
-				continue
+				w = &hub.Wanted{Name: c.name, Err: err, Key: err.Error()}
 			}
 			s.Tunnels = append(s.Tunnels, *w)
 		}

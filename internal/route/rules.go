@@ -34,6 +34,8 @@ type Flow struct {
 	Dst  netip.AddrPort
 	Host string
 	App  App
+	// Unnamed is set when the system failed to tell the program.
+	Unnamed bool
 }
 
 // Apps is a set of programs.
@@ -200,21 +202,36 @@ func Under(host, suffix string) bool {
 	return host == suffix || (len(host) > len(suffix) && strings.HasSuffix(host, suffix) && host[len(host)-len(suffix)-1] == '.')
 }
 
-// Decide names the outbound f takes: a tunnel, Direct or Block.
+// Decide names the outbound f takes: a tunnel, Direct or Block. An unnamed
+// flow is blocked where it would go directly and an include tunnel's apps
+// would not, as it may be one of theirs.
 func (t *Table) Decide(f *Flow) string {
+	name := t.decide(f)
+	if name == Direct && f.Unnamed &&
+		slices.ContainsFunc(t.include, func(c *compiled) bool { return t.listed(c, f.Dst.Addr()) != Direct }) {
+		return Block
+	}
+	return name
+}
+
+// listed is where the apps of the include tunnel c reach a.
+func (t *Table) listed(c *compiled, a netip.Addr) string {
+	_, bits, ok := c.ranges.Lookup(a)
+	if t.policy.LocalDirect && (!ok || bits <= 1) && IsLocal(a) {
+		return Direct
+	}
+	if !ok {
+		return Block
+	}
+	return c.Name
+}
+
+func (t *Table) decide(f *Flow) string {
 	a := f.Dst.Addr()
 	for _, c := range t.include {
-		if !c.Apps.Has(f.App) {
-			continue
+		if c.Apps.Has(f.App) {
+			return t.listed(c, a)
 		}
-		_, bits, ok := c.ranges.Lookup(a)
-		if t.policy.LocalDirect && (!ok || bits <= 1) && IsLocal(a) {
-			return Direct
-		}
-		if !ok {
-			return Block
-		}
-		return c.Name
 	}
 	if f.Host != "" {
 		host := strings.ToLower(strings.TrimSuffix(f.Host, "."))

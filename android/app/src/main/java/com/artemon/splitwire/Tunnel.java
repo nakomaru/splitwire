@@ -355,6 +355,9 @@ public final class Tunnel extends VpnService implements Engine.Listener {
             String[] names = uid < 0 ? null : getPackageManager().getPackagesForUid(uid);
             if (names != null) {
                 packages = new JSONArray(Arrays.asList(names));
+            } else if (uid >= 0) {
+                // Parts of the system belong to no package. An empty list would say that nobody knows.
+                packages.put("uid:" + uid);
             }
         } catch (JSONException | IllegalArgumentException | SecurityException x) {
             Log.w(TAG, "The owner of a connection", x);

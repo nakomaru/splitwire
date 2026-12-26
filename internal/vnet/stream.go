@@ -26,7 +26,7 @@ func (e *Engine) dial(f *flow, o *outbound, p *packet.Packet) {
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(e.ctx, dialTimeout)
-		far, err := o.streams.DialTCP(ctx, tunnel.Target{Addr: f.key.DstAddr(), Host: f.host})
+		far, err := o.streams.DialTCP(ctx, tunnel.Target{Addr: f.key.DstAddr(), Host: f.to.Host})
 		cancel()
 		if err != nil {
 			e.cfg.Logf("%s through %s: %v", f.key.DstAddr(), o.name, err)

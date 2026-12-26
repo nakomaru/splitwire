@@ -41,8 +41,8 @@ func (h home) Addr(v6 bool) netip.Addr {
 
 type byDestination map[uint16]string
 
-func (b byDestination) Find(_ uint8, _, dst netip.AddrPort) route.App {
-	return route.App{Paths: []string{b[dst.Port()]}}
+func (b byDestination) Find(_ uint8, _, dst netip.AddrPort) (route.App, bool) {
+	return route.App{Paths: []string{b[dst.Port()]}}, true
 }
 
 // TestEngine carries two apps through two Xray servers at once, over the

@@ -61,7 +61,7 @@ func TestLoad(t *testing.T) {
 	if s.Options.KillSwitch || !s.Options.AllowLAN || len(s.Options.Direct) != 1 || len(s.DirectHosts) != 1 || s.Interfaces[0] != "br-lan" {
 		t.Errorf("%+v", s)
 	}
-	if len(s.Tunnels) != 2 || s.Tunnels[0].Split || !s.Tunnels[1].Split || s.Tunnels[1].Config.Apps[0] != "tv" {
+	if len(s.Tunnels) != 4 || s.Tunnels[2].Name != "bad" || s.Tunnels[2].Err == nil || s.Tunnels[3].Name != "missing" || s.Tunnels[0].Split || !s.Tunnels[1].Split || s.Tunnels[1].Config.Apps[0] != "tv" {
 		t.Errorf("%+v", s.Tunnels)
 	}
 }

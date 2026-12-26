@@ -14,6 +14,10 @@ import (
 
 // Wanted is a tunnel that should run.
 type Wanted struct {
+	// Name and Err stand for a tunnel whose configuration cannot be read.
+	Name string
+	Err  error
+
 	Config *config.Config
 	// Split limits it to the apps its mode picks.
 	Split bool
@@ -21,7 +25,22 @@ type Wanted struct {
 	Key string
 }
 
-func (w *Wanted) name() string { return w.Config.WG.Name }
+func (w *Wanted) name() string {
+	if w.Config == nil {
+		return w.Name
+	}
+	return w.Config.WG.Name
+}
+
+// describe is what the rules know of w. An error leaves them the name.
+func (w *Wanted) describe() (t Tunnel, err error) {
+	if err = w.Err; err == nil {
+		if t, err = describe(w.Config, w.Split); err == nil {
+			return t, nil
+		}
+	}
+	return Tunnel{Name: w.name(), Unread: true}, err
+}
 
 // States of a tunnel.
 const (
@@ -108,9 +127,9 @@ func (r *Runner) Set(want []Wanted) {
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		q := &run{want: w, stop: stop, done: make(chan struct{}), kick: make(chan struct{}, 1), state: State{Name: w.name(), State: StateConnecting}}
-		t, err := describe(w.Config, w.Split)
-		if err == nil {
-			err = r.core.Reserve(t)
+		t, err := w.describe()
+		if rerr := r.core.Reserve(t); rerr != nil {
+			log.Printf("%s: %v", w.name(), rerr)
 		}
 		if err != nil {
 			log.Printf("%s: %v", w.name(), err)

@@ -22,6 +22,7 @@ import (
 type app struct {
 	t       *testing.T
 	c       *net.UnixConn
+	p       *Phone
 	reports chan Report
 	owners  map[string][]string // packages by source
 }
@@ -42,8 +43,9 @@ func newApp(t *testing.T) *app {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- Serve(engine) }()
-	a := &app{t: t, c: c, reports: make(chan Report, 1000), owners: map[string][]string{
+	p := open(engine)
+	go func() { done <- p.serve() }()
+	a := &app{t: t, c: c, p: p, reports: make(chan Report, 1000), owners: map[string][]string{
 		"198.18.53.2:1001": {"com.game"}, "198.18.53.2:1002": {"com.other"}}}
 	t.Cleanup(func() {
 		c.Close()
@@ -122,6 +124,9 @@ func say(t *testing.T, fd int, port int, to netip.AddrPort) *packet.Packet {
 	unix.Write(fd, packet.AppendUDP(nil, &k, []byte("hello")))
 	b := make([]byte, 2000)
 	n, err := unix.Read(fd, b)
+	for err == unix.EINTR {
+		n, err = unix.Read(fd, b)
+	}
 	if err == unix.EAGAIN {
 		return nil
 	}
@@ -196,5 +201,44 @@ func TestPhone(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+// Questions about apps are answered while a change of settings takes its
+// time, a connection whose app stays unknown does not leave outside the
+// tunnel, and with the kill switch nothing does while a tunnel cannot be
+// read.
+func TestPhoneCareful(t *testing.T) {
+	a := newApp(t)
+	busy, free := make(chan struct{}), make(chan struct{})
+	go a.p.core.With(func() { close(busy); <-free })
+	<-busy
+	a.order(Order{Op: "settings"}, -1)
+	to := netip.MustParseAddrPort("127.0.0.1:9")
+	start := time.Now()
+	if got, _ := a.p.Find(packet.UDP, netip.MustParseAddrPort("198.18.53.2:1002"), to); !slices.Equal(got.Paths, []string{"com.other"}) || time.Since(start) > time.Second {
+		t.Errorf("during a change the app is %v after %s", got.Paths, time.Since(start))
+	}
+	close(free)
+
+	far := netip.MustParseAddrPort("203.0.113.5:9")
+	a.order(Order{Op: "settings", Tunnels: []Tunnel{{"games", fmt.Sprintf(down, "include")}}}, -1)
+	fd := a.adapter(a.plan().Serial)
+	if r := say(t, fd, 1003, far); r == nil || r.Proto != packet.ICMP {
+		t.Errorf("an app without a name got %+v", r)
+	}
+
+	a.order(Order{Op: "settings", KillSwitch: true, Tunnels: []Tunnel{{"games", fmt.Sprintf(down, "include")}, {"bad", "nonsense"}}}, -1)
+	p := a.plan()
+	if p.Apps != nil || len(p.Routes) != 2 {
+		t.Errorf("a tunnel that cannot be read plans %+v", p)
+	}
+	fd = a.adapter(p.Serial)
+	if r := say(t, fd, 1002, far); r == nil || r.Proto != packet.ICMP {
+		t.Errorf("beside a tunnel that cannot be read, an app got %+v", r)
+	}
+	a.order(Order{Op: "settings", KillSwitch: true, Tunnels: []Tunnel{{"bad", "nonsense"}}}, -1)
+	if p = a.plan(); len(p.Routes) != 2 {
+		t.Errorf("a tunnel that cannot be read plans %+v on its own", p)
 	}
 }
