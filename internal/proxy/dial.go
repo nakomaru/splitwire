@@ -30,8 +30,9 @@ func (p *Proxy) resolve(ctx context.Context, host string) ([]netip.Addr, error) 
 			}
 		}
 	}
-	has4 := p.cfg.TunnelAddress(true).IsValid()
-	has6 := p.cfg.TunnelAddress(false).IsValid()
+	// A VLESS server reaches both families, and has no addresses to show.
+	has4 := p.cfg.VLESS != nil || p.cfg.TunnelAddress(true).IsValid()
+	has6 := p.cfg.VLESS != nil || p.cfg.TunnelAddress(false).IsValid()
 	var v4, v6 []netip.Addr
 	for _, ip := range ips {
 		switch {

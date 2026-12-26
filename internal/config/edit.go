@@ -30,17 +30,22 @@ func sectionLine(line string) (header, key string) {
 	return "", ""
 }
 
-// settingLines finds the [SplitWire] settings: the line indexes of each
-// key, the first section's header and the last setting in that section.
-// first is -1 without a section.
+// settingLines finds the [SplitWire] settings.
 func settingLines(lines []string) (keys map[string][]int, first, last int) {
+	return sectionSettings(lines, sectionName)
+}
+
+// sectionSettings finds the settings of the sections with a header: the
+// line indexes of each key, the first section's header and the last setting
+// in that section. first is -1 without a section.
+func sectionSettings(lines []string, section string) (keys map[string][]int, first, last int) {
 	keys = make(map[string][]int)
 	first, last = -1, -1
 	in, inFirst := false, false
 	for i, line := range lines {
 		header, key := sectionLine(line)
 		if header != "" {
-			in = strings.EqualFold(header, sectionName)
+			in = strings.EqualFold(header, section)
 			inFirst = in && first < 0
 			if inFirst {
 				first, last = i, i

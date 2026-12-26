@@ -20,9 +20,9 @@ import (
 	"golang.zx2c4.com/wireguard/conn/bindtest"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
-	"golang.zx2c4.com/wireguard/windows/conf"
 
 	"splitwire/internal/config"
+	"splitwire/internal/wgconf"
 )
 
 // TestMain keeps every proxy tunnel in memory: a proxy started without server
@@ -37,12 +37,9 @@ func TestMain(m *testing.M) {
 // reads everything and never answers or closes. Its tunnel and the next
 // proxy's are joined in memory; port is the endpoint port the proxy's bind
 // sends to the server through.
-func server(t *testing.T, clientPub *conf.Key) (pub *conf.Key, port int) {
+func server(t *testing.T, clientPub wgconf.Key) (pub wgconf.Key, port int) {
 	t.Helper()
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	tdev, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil, 1420)
 	if err != nil {
 		t.Fatal(err)
@@ -115,10 +112,7 @@ func freePort(t *testing.T) int {
 }
 
 func start(t *testing.T) *Proxy {
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	srvPub, srvPort := server(t, key.Public())
 	text := fmt.Sprintf(`[Interface]
 PrivateKey = %s
@@ -136,7 +130,7 @@ Proxy = %d
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := Start(c)
+	p, err := Start(c, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,10 +355,7 @@ func TestStartFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	text := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.2/32\n\n[Peer]\nPublicKey = %s\n"+
 		"Endpoint = 127.0.0.1:9\nAllowedIPs = 0.0.0.0/0\n\n[SplitWire]\nProxy = %s\n",
 		key, key.Public(), taken.Addr())
@@ -372,7 +363,7 @@ func TestStartFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, err := Start(c); err == nil {
+	if p, err := Start(c, false); err == nil {
 		p.Close()
 		t.Fatal("started on a port in use")
 	}

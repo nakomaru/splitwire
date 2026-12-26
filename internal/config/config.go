@@ -4,15 +4,18 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
-	"golang.org/x/sys/windows"
-	"golang.zx2c4.com/wireguard/windows/conf"
+	"splitwire/internal/vless"
+	"splitwire/internal/wg"
+	"splitwire/internal/wgconf"
 )
 
 // Mode selects which traffic uses the tunnel.
@@ -57,7 +60,7 @@ func ParseProxy(v string) (netip.AddrPort, error) {
 
 // Config is a parsed tunnel configuration.
 type Config struct {
-	WG *conf.Config
+	WG *wgconf.Config
 
 	Mode Mode
 	// ModeSet reports that the text sets Mode. A Mode = full setting keeps
@@ -71,10 +74,25 @@ type Config struct {
 	// when it runs as a proxy. It is invalid when unset.
 	Proxy netip.AddrPort
 
-	wgText string
+	// VLESS is set for a tunnel to a VLESS server. WG then holds only what
+	// the two have in common: name, DNS servers, server and ranges.
+	VLESS *vless.Settings
+	// Disguise changes how a WireGuard tunnel looks, as AmneziaWG does. It
+	// is nil for a plain one.
+	Disguise *wg.Disguise
+
+	// text is the configuration without its [SplitWire] section.
+	text string
 }
 
-const sectionName = "[splitwire]"
+const (
+	sectionName  = "[splitwire]"
+	vlessSection = "[vless]"
+)
+
+// NeedsEngine reports whether only SplitWire's own engine can run the
+// tunnel: the WireGuardNT driver speaks plain WireGuard.
+func (c *Config) NeedsEngine() bool { return c.VLESS != nil || c.Disguise != nil }
 
 // Load reads a configuration file. The tunnel takes its name from the file.
 func Load(path string) (*Config, error) {
@@ -91,23 +109,63 @@ func Parse(text, name string) (*Config, error) {
 	text = strings.TrimPrefix(text, string(rune(0xFEFF)))
 	c := &Config{}
 
-	var wgLines []string
-	inSection := false
+	// wgLines are what the WireGuard parser sees. Lines that are not its
+	// own are empty there, which keeps the line numbers of its errors.
+	var wgLines, kept []string
+	inSection, inVLESS := false, false
+	vl := &vlessLines{}
 	for i, line := range strings.Split(text, "\n") {
 		code, _, _ := strings.Cut(line, "#")
 		stripped := strings.TrimSpace(code)
 		if strings.HasPrefix(stripped, "[") && !strings.Contains(stripped, "=") {
 			inSection = strings.EqualFold(stripped, sectionName)
-			if inSection {
+			inVLESS = strings.EqualFold(stripped, vlessSection)
+			if inVLESS && c.VLESS == nil {
+				c.VLESS = new(vless.Settings)
+			}
+			if inVLESS {
+				kept = append(kept, line)
+			}
+			if inSection || inVLESS {
 				wgLines = append(wgLines, "")
 				continue
 			}
 		}
 		if !inSection {
+			kept = append(kept, line)
+		}
+		if key, val, ok := strings.Cut(stripped, "="); ok && !inSection && !inVLESS && isDisguise(key) {
+			if c.Disguise == nil {
+				c.Disguise = new(wg.Disguise)
+			}
+			if err := c.Disguise.Set(strings.TrimSpace(key), strings.TrimSpace(val)); err != nil {
+				return nil, fmt.Errorf("line %d: %w", i+1, err)
+			}
+			wgLines = append(wgLines, "")
+			continue
+		}
+		if inVLESS {
+			wgLines = append(wgLines, "")
+			// A link may hold a #, which starts a comment elsewhere.
+			if t := strings.TrimSpace(line); strings.HasPrefix(strings.ToLower(t), "link") {
+				stripped = t
+			}
+			if stripped == "" {
+				continue
+			}
+			key, val, ok := strings.Cut(stripped, "=")
+			if !ok {
+				return nil, fmt.Errorf("line %d: missing '=' in %q", i+1, stripped)
+			}
+			if err := vl.set(c.VLESS, strings.TrimSpace(key), strings.TrimSpace(val)); err != nil {
+				return nil, fmt.Errorf("line %d: %w", i+1, err)
+			}
+			continue
+		}
+		if !inSection {
 			wgLines = append(wgLines, line)
 			continue
 		}
-		// Keep line numbers aligned for WireGuard parse errors.
 		wgLines = append(wgLines, "")
 		if stripped == "" {
 			continue
@@ -121,13 +179,27 @@ func Parse(text, name string) (*Config, error) {
 		}
 	}
 
-	c.wgText = strings.Join(wgLines, "\n")
-	wg, err := conf.FromWgQuick(c.wgText, name)
-	if err != nil {
-		return nil, err
+	c.text = strings.Join(kept, "\n")
+	if c.VLESS != nil {
+		if slices.ContainsFunc(wgLines, func(l string) bool { code, _, _ := strings.Cut(l, "#"); return strings.TrimSpace(code) != "" }) {
+			return nil, errors.New("a tunnel has either [VLESS] or WireGuard's sections, not both")
+		}
+		if err := c.VLESS.Check(); err != nil {
+			return nil, err
+		}
+		c.WG = vl.common(c.VLESS, name)
+	} else {
+		quick, err := wgconf.Parse(strings.Join(wgLines, "\n"), name)
+		if err != nil {
+			return nil, err
+		}
+		c.WG = quick
 	}
-	wg.DeduplicateNetworkEntries()
-	c.WG = wg
+	if c.Disguise != nil {
+		if err := c.Disguise.Check(); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -175,13 +247,13 @@ func (c *Config) validate() error {
 	if c.Mode == ModeInclude && c.WG.Interface.TableOff {
 		return fmt.Errorf("Mode = include manages routes and cannot combine with Table = off")
 	}
-	if c.Mode != ModeFull && !hasAddress(c.WG, true) && !hasAddress(c.WG, false) {
+	if c.Mode != ModeFull && c.VLESS == nil && !hasAddress(c.WG, true) && !hasAddress(c.WG, false) {
 		return fmt.Errorf("Mode = %s needs an [Interface] Address", c.Mode)
 	}
 	return nil
 }
 
-func hasAddress(wg *conf.Config, v4 bool) bool {
+func hasAddress(wg *wgconf.Config, v4 bool) bool {
 	for _, a := range wg.Interface.Addresses {
 		if a.Addr().Is4() == v4 {
 			return true
@@ -241,22 +313,6 @@ func (c *Config) Scripts() []string {
 	return names
 }
 
-func expandEnv(s string) (string, error) {
-	src, err := windows.UTF16PtrFromString(s)
-	if err != nil {
-		return "", err
-	}
-	n, err := windows.ExpandEnvironmentStrings(src, nil, 0)
-	if err != nil {
-		return "", err
-	}
-	buf := make([]uint16, n)
-	if _, err := windows.ExpandEnvironmentStrings(src, &buf[0], n); err != nil {
-		return "", err
-	}
-	return windows.UTF16ToString(buf), nil
-}
-
 // ExpandApps expands environment variables and globs in App entries. Paths
 // without glob characters pass through even when the file does not exist
 // yet. Warnings report patterns that matched nothing.
@@ -280,29 +336,6 @@ func (c *Config) ExpandApps() (paths []string, warnings []string, err error) {
 	return paths, warnings, nil
 }
 
-// ExpandApp expands one App entry to the paths it names: itself with
-// environment variables expanded, or the files its glob matches.
-func ExpandApp(a string) ([]string, error) {
-	p, err := expandEnv(a)
-	if err != nil {
-		return nil, fmt.Errorf("App %s: %w", a, err)
-	}
-	if strings.Contains(p, "%") {
-		return nil, fmt.Errorf("App %s: undefined variable in %s", a, p)
-	}
-	if !filepath.IsAbs(p) {
-		return nil, fmt.Errorf("App %s: path must be absolute", a)
-	}
-	if !strings.ContainsAny(p, "*?[") {
-		return []string{filepath.Clean(p)}, nil
-	}
-	matches, err := filepath.Glob(p)
-	if err != nil {
-		return nil, fmt.Errorf("App %s: %w", a, err)
-	}
-	return matches, nil
-}
-
 // WithExpandedApps returns the configuration text with each App entry
 // replaced by its expanded paths, for running as another user.
 func (c *Config) WithExpandedApps() (string, error) {
@@ -314,7 +347,7 @@ func (c *Config) WithExpandedApps() (string, error) {
 		}
 	}
 	var b strings.Builder
-	b.WriteString(strings.TrimRight(c.wgText, "\r\n \t"))
+	b.WriteString(strings.TrimRight(c.text, "\r\n \t"))
 	b.WriteString("\n\n[SplitWire]\n")
 	fmt.Fprintf(&b, "Mode = %s\n", c.Mode)
 	for _, p := range paths {

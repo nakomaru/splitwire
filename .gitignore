@@ -1,3 +1,6 @@
 /splitwire.exe
 /dist/
 /keys/
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties

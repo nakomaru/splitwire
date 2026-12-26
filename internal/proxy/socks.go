@@ -304,6 +304,12 @@ func (a *association) socket(v4 bool) (net.PacketConn, error) {
 	}
 	if *slot == nil {
 		local := a.p.cfg.TunnelAddress(v4)
+		if a.p.cfg.VLESS != nil {
+			local = netip.IPv6Unspecified()
+			if v4 {
+				local = netip.IPv4Unspecified()
+			}
+		}
 		if !local.IsValid() {
 			return nil, errors.New("the tunnel has no address of that family")
 		}

@@ -4,16 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	"golang.zx2c4.com/wireguard/windows/conf"
-
 	"splitwire/internal/config"
+	"splitwire/internal/wgconf"
 )
 
 func TestConfigParses(t *testing.T) {
-	key, err := conf.NewPrivateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := wgconf.NewPrivateKey()
 	d := &Device{
 		ID: "device-id", Token: "secret", PrivateKey: key,
 		PeerPublicKey: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",

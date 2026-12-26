@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -10,7 +9,8 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.zx2c4.com/wireguard/windows/conf"
+	"splitwire/internal/route"
+	"splitwire/internal/wgconf"
 )
 
 // Details are a tunnel's WireGuard settings as the window edits them: text
@@ -313,11 +313,11 @@ func cleanKey(required bool) func(string) (string, error) {
 			}
 			return "", nil
 		}
-		b, err := base64.StdEncoding.DecodeString(s)
-		if err != nil || len(b) != conf.KeyLength {
+		k, err := wgconf.ParseKey(s)
+		if err != nil {
 			return "", errors.New("must be a key of 44 base64 characters")
 		}
-		return base64.StdEncoding.EncodeToString(b), nil
+		return k.String(), nil
 	}
 }
 
@@ -433,7 +433,7 @@ var (
 		for _, h := range privateIPv4 {
 			var next []netip.Prefix
 			for _, p := range out {
-				next = append(next, Subtract(p, h)...)
+				next = append(next, route.Subtract(p, h)...)
 			}
 			out = next
 		}

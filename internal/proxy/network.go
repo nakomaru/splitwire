@@ -7,10 +7,14 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/tun/netstack"
+
+	"splitwire/internal/tunnel"
 )
 
 // network carries the proxy's connections to their targets.
@@ -77,6 +81,98 @@ func (a adapter) control(network, _ string, rc syscall.RawConn) error {
 		err = windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IP, ipUnicastIf, int(binary.NativeEndian.Uint32(b[:])))
 	})
 	return errors.Join(cerr, err)
+}
+
+// through sends connections through one of SplitWire's own tunnels.
+type through struct {
+	s     tunnel.Streams
+	names *net.Resolver
+}
+
+func (t through) dialTCP(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	return t.s.DialTCP(ctx, tunnel.Target{Addr: to})
+}
+
+func (t through) listenUDP(local netip.AddrPort) (net.PacketConn, error) {
+	return &packetConn{s: t.s, local: local, ready: make(chan struct{}), done: make(chan struct{})}, nil
+}
+
+func (t through) lookupHost(ctx context.Context, host string) ([]string, error) {
+	return t.names.LookupHost(ctx, host)
+}
+
+// packetConn is a tunnel's UDP socket in the form net has. The socket opens
+// with the first datagram.
+type packetConn struct {
+	s     tunnel.Streams
+	local netip.AddrPort
+
+	mu     sync.Mutex
+	u      tunnel.UDP
+	ready  chan struct{} // closes once u is set
+	done   chan struct{}
+	closed bool
+}
+
+func (p *packetConn) WriteTo(b []byte, to net.Addr) (int, error) {
+	a, ok := to.(*net.UDPAddr)
+	if !ok {
+		return 0, errors.New("not a UDP address")
+	}
+	ap := a.AddrPort()
+	t := tunnel.Target{Addr: netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return 0, net.ErrClosed
+	}
+	if p.u == nil {
+		u, err := p.s.OpenUDP(context.Background(), t)
+		if err != nil {
+			return 0, err
+		}
+		p.u = u
+		close(p.ready)
+	}
+	return len(b), p.u.WriteTo(b, t)
+}
+
+func (p *packetConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	select {
+	case <-p.ready:
+	case <-p.done:
+		return 0, nil, net.ErrClosed
+	}
+	n, from, err := p.u.ReadFrom(b)
+	return n, net.UDPAddrFromAddrPort(from), err
+}
+
+func (p *packetConn) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	close(p.done)
+	if p.u != nil {
+		return p.u.Close()
+	}
+	return nil
+}
+
+func (p *packetConn) LocalAddr() net.Addr                { return net.UDPAddrFromAddrPort(p.local) }
+func (p *packetConn) SetDeadline(t time.Time) error      { return p.SetReadDeadline(t) }
+func (p *packetConn) SetWriteDeadline(t time.Time) error { return nil }
+
+// SetReadDeadline applies once the socket is open.
+func (p *packetConn) SetReadDeadline(t time.Time) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.u == nil {
+		return nil
+	}
+	return p.u.SetReadDeadline(t)
 }
 
 func family(a netip.Addr, proto string) string {

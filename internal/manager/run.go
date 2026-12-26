@@ -22,6 +22,7 @@ import (
 	"splitwire/internal/bootstrap"
 	"splitwire/internal/config"
 	"splitwire/internal/engine"
+	"splitwire/internal/hub"
 	"splitwire/internal/ipc"
 	"splitwire/internal/logx"
 	"splitwire/internal/netcfg"
@@ -37,7 +38,7 @@ type running struct {
 	as      string
 	text    string
 	cfg     *config.Config
-	adapter *engine.Tunnel
+	adapter adapter
 	// proxy is a proxy tunnel's proxy, or the proxy an adapter tunnel also
 	// serves through its adapter.
 	proxy *proxy.Proxy
@@ -77,6 +78,10 @@ type manager struct {
 	// proxies are the tunnels whose proxy comes along with their adapter,
 	// by name, with the address it last served; op guards it.
 	proxies map[string]string
+
+	// hub is SplitWire's own engine while a tunnel runs on it; op guards
+	// it.
+	hub *hub.Hub
 }
 
 type service struct{}
@@ -373,6 +378,9 @@ func (m *manager) refreshPeers() {
 // device's only handle while it runs, and a tunnel coming up may be about
 // to take it, so the device opens only while no operation is in progress.
 func (m *manager) driverStatus(st ipc.Status) string {
+	if m.currentSettings().OwnEngine {
+		return "not in use: tunnels run on SplitWire's own engine"
+	}
 	for _, t := range st.Tunnels {
 		if t.As == ipc.AsSplit && t.Running() {
 			return "used by the Split VPN " + t.Name
@@ -426,13 +434,15 @@ func (m *manager) up(name, as, text string) error {
 	remembered, _ := config.ParseProxy(m.proxies[name])
 	keep := besideAddress(m.proxyLocked(name), remembered, c.Proxy)
 	m.stopLocked(name)
-	if as == ipc.AsSplit {
+	own := m.ownLocked(c)
+	if as == ipc.AsSplit && !own {
+		// The split tunnel driver serves one tunnel at a time.
 		if split := m.splitName(); split != "" {
 			m.stopLocked(split)
 		}
 	}
 	m.removeTunnels(func(t *ipc.Tunnel) bool {
-		return t.Name == name || (as == ipc.AsSplit && t.As == ipc.AsSplit && t.State == ipc.StateError)
+		return t.Name == name || (as == ipc.AsSplit && !own && t.As == ipc.AsSplit && t.State == ipc.StateError)
 	})
 
 	entry := ipc.Tunnel{Name: name, As: as, State: ipc.StateStarting, ConfigHash: ipc.ConfigHash(text)}
@@ -463,12 +473,23 @@ func (m *manager) up(name, as, text string) error {
 	if ipc.Adapter(as) {
 		m.refreshDirectLocked()
 		r.claims = claims(c, m.direct)
-		if other, p, ok := conflict(m.claimsLocked(), r.claims); ok {
-			return fail(fmt.Errorf("%s already routes %s", other, p))
+		// On SplitWire's engine an exclude mode Split VPN may share a VPN's
+		// ranges: the apps that it leaves out go to the VPN.
+		if !own || as == ipc.AsVPN {
+			if other, p, ok := conflict(m.claimsLocked(own), r.claims); ok {
+				return fail(fmt.Errorf("%s already routes %s", other, p))
+			}
 		}
-		r.adapter, err = engine.Up(context.Background(), c, m.direct)
+		if own {
+			r.adapter, err = m.upOwnLocked(c, as)
+		} else {
+			var t *engine.Tunnel
+			if t, err = engine.Up(context.Background(), c, m.direct); err == nil {
+				r.adapter = driven{t}
+			}
+		}
 	} else {
-		r.proxy, err = proxy.Start(c)
+		r.proxy, err = proxy.Start(c, own)
 	}
 	if err != nil {
 		return fail(err)
@@ -561,13 +582,9 @@ func (m *manager) setProxyLocked(name string, listen netip.AddrPort) error {
 	if !listen.IsValid() {
 		return nil
 	}
-	index, err := r.adapter.InterfaceIndex()
-	if err != nil {
-		return err
-	}
 	c := *r.cfg
 	c.Proxy = listen
-	p, err := proxy.StartOn(&c, index)
+	p, err := r.adapter.Proxy(&c)
 	if err != nil {
 		return err
 	}
@@ -652,6 +669,10 @@ func (m *manager) sameSessionLocked(name string, c *config.Config) string {
 
 // sameSession reports whether a and b use one private key for a common peer.
 func sameSession(a, b *config.Config) bool {
+	// Any number of connections share a VLESS server and ID.
+	if a.VLESS != nil || b.VLESS != nil {
+		return false
+	}
 	if a.WG.Interface.PrivateKey != b.WG.Interface.PrivateKey {
 		return false
 	}
@@ -687,13 +708,13 @@ func (m *manager) splitName() string {
 }
 
 // claimsLocked are the destinations each running adapter routes for
-// every app, by tunnel.
-func (m *manager) claimsLocked() map[string][]netip.Prefix {
+// every app, by tunnel. vpns leaves out the Split VPNs.
+func (m *manager) claimsLocked(vpns bool) map[string][]netip.Prefix {
 	m.tunMu.RLock()
 	defer m.tunMu.RUnlock()
 	out := make(map[string][]netip.Prefix)
 	for name, r := range m.tunnels {
-		if r.adapter != nil {
+		if r.adapter != nil && !(vpns && r.as == ipc.AsSplit) {
 			out[name] = r.claims
 		}
 	}
@@ -715,6 +736,11 @@ func (m *manager) setSettings(s settings.Settings) error {
 	log.Printf("Settings: kill switch %t, local network %t, strict DNS %t, Always direct %v",
 		s.KillSwitch, s.AllowLAN, s.StrictDNS, s.Direct)
 	m.refreshDirectLocked()
+	if m.hub != nil {
+		if err := m.hub.SetOptions(m.options(s)); err != nil {
+			return err
+		}
+	}
 	return engine.SetSettings(s)
 }
 
@@ -739,6 +765,11 @@ func (m *manager) refreshDirectLocked() {
 			log.Printf("%s: apply Always direct: %v", name, err)
 		}
 		r.claims = claims(r.cfg, direct)
+	}
+	if m.hub != nil {
+		if err := m.hub.SetOptions(m.options(m.currentSettings())); err != nil {
+			log.Printf("Apply Always direct: %v", err)
+		}
 	}
 }
 

@@ -16,13 +16,13 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.zx2c4.com/wireguard/windows/conf"
 
 	"splitwire/internal/config"
 	"splitwire/internal/ipc"
 	"splitwire/internal/settings"
 	"splitwire/internal/stats"
 	"splitwire/internal/userconf"
+	"splitwire/internal/wgconf"
 )
 
 var (
@@ -45,10 +45,7 @@ func TestWindowShots(t *testing.T) {
 	useManifest(t)
 	userconf.UseDir(t.TempDir())
 	key := func() string {
-		k, err := conf.NewPrivateKey()
-		if err != nil {
-			t.Fatal(err)
-		}
+		k := wgconf.NewPrivateKey()
 		return k.String()
 	}
 	write := func(name, splitwire string) {
@@ -73,6 +70,9 @@ func TestWindowShots(t *testing.T) {
 		"\nAddress = 10.9.0.2/32\nDNS = 10.9.0.1, lab.example\n\n[Peer]\nPublicKey = "+key()+
 		"\nAllowedIPs = 10.9.0.0/16\nEndpoint = 198.51.100.4:51820\n\n[Peer]\nPublicKey = "+key()+
 		"\nAllowedIPs = 10.10.0.0/16\nEndpoint = lab2.example:51820\nPersistentKeepalive = 25\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "Tokyo.conf"), []byte("[VLESS]\nServer = tokyo.example:443\nID = 6ba7b810-9dad-11d1-80b4-00c04fd430c8\n"+
+		"Flow = xtls-rprx-vision\nSecurity = reality\nServerName = www.example.com\nPublicKey = "+strings.TrimRight(strings.NewReplacer("+", "-", "/", "_").Replace(key()), "=")+
+		"\nShortID = 01ab\n\n[SplitWire]\nMode = include\nApp = C:\\Windows\\System32\\curl.exe\n"), 0o600)
 	os.WriteFile(filepath.Join(dir, "broken.conf"), []byte("[Interface]\nPrivateKey = nope\n"), 0o600)
 
 	a := newApp()
@@ -146,6 +146,21 @@ func TestWindowShots(t *testing.T) {
 		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-warp-vpn.png"))
 		w.showTab(tabProxy)
 		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-warp-proxy.png"))
+		tokyo := ipc.Tunnel{Name: "Tokyo", As: ipc.AsSplit, State: ipc.StateUp, Mode: "include", Apps: 1, ConfigHash: a.files["Tokyo"].hash,
+			Since: now, Peers: []stats.Peer{{Endpoint: "203.0.113.20:443", LastHandshake: now.Add(-3 * time.Second), RxBytes: 5 << 20, TxBytes: 1 << 20}}}
+		a.status = ipc.Status{Tunnels: []ipc.Tunnel{office, tokyo, warpT}, Settings: settings.Settings{OwnEngine: true}}
+		w.refresh()
+		w.pick(w.rowOf("Tokyo"))
+		w.showTab(tabDetails)
+		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-vless.png"))
+		w.command(w.det.vless.secTLS, bnClicked)
+		w.f.setText(w.det.vless.server.c, "tokyo.example")
+		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-vless-error.png"))
+		w.load()
+		w.command(w.det.vless.segMore, bnClicked)
+		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-vless-traffic.png"))
+		w.pick(overviewRow)
+		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-overview-splits.png"))
 		w.pick(w.rowOf("lab"))
 		w.showTab(tabDetails)
 		w.detailsPage(true, 1)
@@ -188,6 +203,14 @@ func TestWindowShots(t *testing.T) {
 		w.det.probed <- probe
 		w.probed()
 		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-small-details-mtu.png"))
+		w.load()
+		tokyo.ConfigHash = "edited"
+		a.status = ipc.Status{Tunnels: []ipc.Tunnel{tokyo}}
+		w.refresh()
+		w.pick(w.rowOf("Tokyo"))
+		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-small-vless.png"))
+		w.command(w.det.vless.segMore, bnClicked)
+		shot(t, w.f.hwnd, filepath.Join(out, theme.name+"-small-vless-traffic.png"))
 		w.f.destroyed = nil
 		procDestroyWindow.Call(w.f.hwnd)
 	}

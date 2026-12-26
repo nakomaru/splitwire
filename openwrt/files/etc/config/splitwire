@@ -1,0 +1,5 @@
+config splitwire 'main'
+	option enabled '1'
+	option kill_switch '1'
+	option allow_lan '1'
+	list interface 'br-lan'

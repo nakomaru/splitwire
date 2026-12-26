@@ -27,8 +27,10 @@ import (
 
 	"splitwire/internal/config"
 	"splitwire/internal/firewall"
+	"splitwire/internal/hub"
 	"splitwire/internal/netcfg"
 	"splitwire/internal/stats"
+	"splitwire/internal/tunnel"
 )
 
 // DefaultMTU is the tunnel MTU when [Interface] sets none.
@@ -45,6 +47,9 @@ type Proxy struct {
 	// releaseEndpoints gives back the peer endpoints' routes.
 	releaseEndpoints func()
 	permits          *firewall.Permits
+	// alone and conn are the tunnel of a proxy on SplitWire's own engine.
+	alone *hub.Alone
+	conn  *hub.Connection
 
 	mu     sync.Mutex
 	closed bool
@@ -52,19 +57,24 @@ type Proxy struct {
 	wg     sync.WaitGroup
 }
 
-// Start brings the tunnel up and listens on c.Proxy. On failure it undoes
-// what it did.
 // newBind makes the UDP bind a proxy's own tunnel sends through: sockets on
 // every interface. Tests swap in an in-memory bind, so a test binary opens no
 // such socket and Windows Firewall never asks about it.
 var newBind = conn.NewDefaultBind
 
-func Start(c *config.Config) (*Proxy, error) {
+// Start brings the tunnel up and listens on c.Proxy, on SplitWire's own
+// engine when own is set or nothing else runs the tunnel. On failure it
+// undoes what it did.
+func Start(c *config.Config, own bool) (*Proxy, error) {
 	if !c.Proxy.IsValid() {
 		return nil, errors.New("the configuration has no Proxy address")
 	}
 	p := &Proxy{cfg: c, conns: make(map[net.Conn]struct{})}
-	if err := p.start(); err != nil {
+	start := p.start
+	if own || c.NeedsEngine() {
+		start = p.startOwn
+	}
+	if err := start(); err != nil {
 		p.Close()
 		return nil, err
 	}
@@ -92,6 +102,42 @@ func StartOn(c *config.Config, index uint32) (*Proxy, error) {
 	return p, nil
 }
 
+// StartThrough serves c's proxy on c.Proxy through a running tunnel of
+// SplitWire's own engine.
+func StartThrough(c *config.Config, s tunnel.Streams) (*Proxy, error) {
+	if !c.Proxy.IsValid() {
+		return nil, errors.New("the configuration has no Proxy address")
+	}
+	p := &Proxy{cfg: c, conns: make(map[net.Conn]struct{})}
+	if err := p.serveThrough(s); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *Proxy) serveThrough(s tunnel.Streams) error {
+	names := net.DefaultResolver
+	if d := p.cfg.WG.Interface.DNS; len(d) > 0 {
+		names = tunnel.Resolver(s, d)
+	}
+	p.via = through{s: s, names: names}
+	var err error
+	if p.ln, err = net.Listen("tcp", p.cfg.Proxy.String()); err != nil {
+		return fmt.Errorf("proxy: %w", err)
+	}
+	p.wg.Add(1)
+	go p.serve()
+	return nil
+}
+
+func (p *Proxy) startOwn() error {
+	var err error
+	if p.alone, p.conn, err = hub.ConnectAlone(p.cfg); err != nil {
+		return err
+	}
+	return p.serveThrough(p.conn.Streams())
+}
+
 func (p *Proxy) start() error {
 	c := p.cfg
 	var addrs []netip.Addr
@@ -105,7 +151,7 @@ func (p *Proxy) start() error {
 	if mtu == 0 {
 		mtu = DefaultMTU
 	}
-	if err := c.WG.ResolveEndpoints(); err != nil {
+	if err := netcfg.ResolveEndpoints(c.WG); err != nil {
 		return err
 	}
 	var endpoints []netip.AddrPort
@@ -177,6 +223,9 @@ func (p *Proxy) Close() {
 	if p.dev != nil {
 		p.dev.Close()
 	}
+	if p.alone != nil {
+		p.alone.Close()
+	}
 	if p.releaseEndpoints != nil {
 		p.releaseEndpoints()
 	}
@@ -242,6 +291,9 @@ func (p *Proxy) handle(c net.Conn) {
 // Peers reports the live peer statistics of a proxy with its own tunnel,
 // and nil for one that shares an adapter's.
 func (p *Proxy) Peers() ([]stats.Peer, error) {
+	if p.conn != nil {
+		return p.conn.Peers(), nil
+	}
 	if p.dev == nil {
 		return nil, nil
 	}

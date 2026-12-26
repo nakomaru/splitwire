@@ -13,7 +13,6 @@ import (
 	"splitwire/internal/apps"
 	"splitwire/internal/config"
 	"splitwire/internal/ipc"
-	"splitwire/internal/stats"
 	"splitwire/internal/userconf"
 )
 
@@ -421,6 +420,20 @@ func (w *window) tunnel() *ipc.Tunnel {
 	return w.snap.status.Find(w.sel)
 }
 
+// manySplits reports whether a Split VPN that connects now, from c, leaves
+// the running ones up, as SplitWire's own engine does.
+func (w *window) manySplits(c *config.Config) bool {
+	if w.snap.status.Settings.OwnEngine || c != nil && c.NeedsEngine() {
+		return true
+	}
+	for _, t := range w.snap.status.Tunnels {
+		if f := w.snap.files[t.Name].cfg; t.Running() && ipc.Adapter(t.As) && f != nil && f.NeedsEngine() {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *window) graphShown() bool {
 	t := w.tunnel()
 	return t != nil && t.State == ipc.StateUp
@@ -616,7 +629,11 @@ func (w *window) update() {
 		f.setOn(seg.c, this)
 		f.enable(seg.c, usable && seg.ok || this)
 	}
-	splitTip := "Runs it for the apps on the VPN tab. One tunnel is the Split VPN at a time."
+	splitTip := "Runs it for the apps on the VPN tab, beside other Split VPNs."
+	if !w.manySplits(w.cfg) {
+		splitTip = "Runs it for the apps on the VPN tab, in place of another Split VPN. SplitWire's own engine, " +
+			"on the Overview page, runs several at once."
+	}
 	if !picksApps {
 		splitTip = "Pick Include or Exclude on the VPN tab to run it for chosen apps."
 	}
@@ -667,16 +684,16 @@ func (w *window) updateVPN(c *config.Config) {
 	switch c.Mode {
 	case config.ModeFull:
 		f.setText(w.modeNote, "As a VPN, every app uses it for the addresses in AllowedIPs. "+
-			"Include or Exclude lets it run as the Split VPN.")
+			"Include or Exclude lets it run as a Split VPN.")
 		w.appList.empty = "Pick Include or Exclude to choose apps."
 		if len(c.Apps) > 0 {
 			hint = "Kept for Include and Exclude."
 		}
 	case config.ModeInclude:
-		f.setText(w.modeNote, "As the Split VPN, only the apps below use it. As a VPN, every app does.")
+		f.setText(w.modeNote, "As a Split VPN, only the apps below use it. As a VPN, every app does.")
 		w.appList.empty = "No apps yet."
 	case config.ModeExclude:
-		f.setText(w.modeNote, "As the Split VPN, every app except the ones below uses it. As a VPN, every app does.")
+		f.setText(w.modeNote, "As a Split VPN, every app except the ones below uses it. As a VPN, every app does.")
 		w.appList.empty = "No apps yet."
 	}
 	f.setText(w.appHint, hint)
@@ -726,7 +743,7 @@ func (w *window) statusText(t *ipc.Tunnel, file tunnelFile) string {
 	var parts []string
 	switch t.As {
 	case ipc.AsSplit:
-		parts = append(parts, "Connected as the Split VPN")
+		parts = append(parts, "Connected as a Split VPN")
 	case ipc.AsVPN:
 		parts = append(parts, "Connected as a VPN")
 	default:
@@ -744,7 +761,7 @@ func (w *window) statusText(t *ipc.Tunnel, file tunnelFile) string {
 		parts = append(parts, "since "+since.Format(layout))
 	}
 	if len(t.Peers) > 0 {
-		parts = append(parts, "handshake "+stats.Ago(t.Peers[0].LastHandshake))
+		parts = append(parts, lastSeen(t.Peers[0]))
 	}
 	return strings.Join(parts, " \u00B7 ")
 }
@@ -900,7 +917,7 @@ func (w *window) contextMenu(c *control, x, y int32) {
 		proxy = menuItem{text: "Serve its proxy too", check: t.Listen != "", disabled: !usable && t.Listen == "", run: func() { go w.a.flipBeside(name) }}
 	}
 	w.f.popup([]menuItem{
-		{text: "Connect as the Split VPN", check: t.Running() && t.As == ipc.AsSplit, disabled: !usable || !picksApps, run: func() { go w.a.run(name, ipc.AsSplit) }},
+		{text: "Connect as a Split VPN", check: t.Running() && t.As == ipc.AsSplit, disabled: !usable || !picksApps, run: func() { go w.a.run(name, ipc.AsSplit) }},
 		{text: "Connect as a VPN", check: t.Running() && t.As == ipc.AsVPN, disabled: !usable, run: func() { go w.a.run(name, ipc.AsVPN) }},
 		proxy,
 		{text: "Disconnect", disabled: !t.Running(), run: func() { go w.a.stop(name) }},

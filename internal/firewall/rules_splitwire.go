@@ -275,6 +275,75 @@ func permitDNS(session uintptr, baseObjects *baseObjects, weight uint8, servers 
 	return nil
 }
 
+// permitProcess permits everything the program at path sends and receives,
+// past the kill switch and the DNS restriction.
+func permitProcess(session uintptr, baseObjects *baseObjects, weight uint8, path string) error {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return wrapErr(err)
+	}
+	var appID *wtFwpByteBlob
+	if err := fwpmGetAppIdFromFileName0(name, unsafe.Pointer(&appID)); err != nil {
+		return wrapErr(err)
+	}
+	defer fwpmFreeMemory0(unsafe.Pointer(&appID))
+	condition := wtFwpmFilterCondition0{
+		fieldKey:  cFWPM_CONDITION_ALE_APP_ID,
+		matchType: cFWP_MATCH_EQUAL,
+		conditionValue: wtFwpConditionValue0{
+			_type: cFWP_BYTE_BLOB_TYPE,
+			value: uintptr(unsafe.Pointer(appID)),
+		},
+	}
+	for _, sublayer := range []windows.GUID{baseObjects.filters, baseObjects.dns} {
+		for _, ipv6 := range []bool{false, true} {
+			filter := wtFwpmFilter0{
+				providerKey:         &baseObjects.provider,
+				subLayerKey:         sublayer,
+				weight:              filterWeight(weight),
+				numFilterConditions: 1,
+				filterCondition:     (*wtFwpmFilterCondition0)(unsafe.Pointer(&condition)),
+				action: wtFwpmAction0{
+					_type: cFWP_ACTION_PERMIT,
+				},
+			}
+			if err := addBothDirections(session, &filter, ipv6, "Permit SplitWire's engine"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// PermitEngine lets the engine through the kill switch and the DNS
+// restriction: what apps send into its adapter, their queries to its DNS
+// server, and all that the program at path sends itself. adapterLUID is zero
+// without an adapter. EnsureSublayers must run first.
+func PermitEngine(adapterLUID uint64, dns []netip.Addr, path string) (*Permits, error) {
+	session, err := openSession(cFWPM_SESSION_FLAG_DYNAMIC, "splitwire engine permits")
+	if err != nil {
+		return nil, err
+	}
+	base := &baseObjects{provider: ProviderKey, filters: BaselineKey, dns: DNSKey}
+	err = runTransaction(session, func(session uintptr) error {
+		if adapterLUID != 0 {
+			if err := permitTunInterface(session, base, 12, adapterLUID); err != nil {
+				return err
+			}
+		}
+		if err := permitProcess(session, base, 15, path); err != nil {
+			return err
+		}
+		return permitDNS(session, base, 15, dns)
+	})
+	if err != nil {
+		fwpmEngineClose0(session)
+		return nil, wrapErr(err)
+	}
+	sessions.Add(1)
+	return &Permits{session: session}, nil
+}
+
 // Permits let one tunnel through the kill switch and DNS restriction of
 // another: its adapter, its peer endpoints, its DNS servers and the Always
 // direct ranges. They live in their own dynamic session, so Close or the

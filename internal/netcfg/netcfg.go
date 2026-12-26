@@ -13,6 +13,7 @@ import (
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 
 	"splitwire/internal/config"
+	"splitwire/internal/route"
 )
 
 // IncludeDefaultMetric is the route metric of the tunnel's default route in
@@ -184,7 +185,7 @@ func WithoutDirect(routes []*winipcfg.RouteData, direct []netip.Prefix) []*winip
 			out = append(out, r)
 			continue
 		}
-		for _, p := range config.SubtractAll(r.Destination, direct) {
+		for _, p := range route.SubtractAll(r.Destination, direct) {
 			rr := *r
 			rr.Destination = p
 			out = append(out, &rr)

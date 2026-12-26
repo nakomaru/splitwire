@@ -288,7 +288,7 @@ func (w *window) addMenu() {
 			w.selectNew(name, tabText)
 		}},
 		{text: "Import from file...", run: func() {
-			path, ok := openFile(f.hwnd, "Import a tunnel", "WireGuard configurations (*.conf)", "*.conf", "All files", "*.*")
+			path, ok := openFile(f.hwnd, "Import a tunnel", "Tunnel configurations (*.conf)", "*.conf", "All files", "*.*")
 			if !ok {
 				return
 			}
@@ -299,6 +299,7 @@ func (w *window) addMenu() {
 			}
 			w.selectNew(name, tabVPN)
 		}},
+		{text: "Import from a vless:// link...", run: w.importLink},
 		{text: "Import from the WireGuard app...", run: func() { go w.a.importTunnels() }},
 		{text: "Import a QR code from a file...", run: func() {
 			path, ok := openFile(f.hwnd, "Import a QR code", "Images (*.png;*.jpg;*.jpeg;*.gif;*.bmp)",
@@ -315,8 +316,8 @@ func (w *window) addMenu() {
 	})
 }
 
-// importQR saves the tunnel in the QR code of the image that read
-// returns, under a name the user picks.
+// importQR saves the tunnel or the link in the QR code of the image that
+// read returns, under a name the user picks.
 func (w *window) importQR(read func() (image.Image, error)) {
 	fail := func(msg string, err error) {
 		messageBox(w.f.hwnd, msg+":\n\n"+err.Error(), windows.MB_ICONWARNING)
@@ -331,11 +332,48 @@ func (w *window) importQR(read func() (image.Image, error)) {
 		fail("Could not read a QR code", err)
 		return
 	}
-	if _, err := config.Parse(text, "QR"); err != nil {
-		fail("The QR code holds no WireGuard tunnel", err)
+	w.importNamed("Import a QR code", "QR", strings.TrimSpace(text))
+}
+
+// importLink asks for a link to a VLESS server and saves it as a tunnel. A
+// link on the clipboard is filled in.
+func (w *window) importLink() {
+	link, _ := clipboardText()
+	if link = strings.TrimSpace(link); !config.IsLink(link) {
+		link = ""
+	}
+	link, ok := askText(w.f.hwnd, "Import from a link", "The vless:// link that your server or its panel gives you. "+
+		"It holds your ID there, so keep it to yourself.", link, func(s string) error {
+		_, _, err := config.FromLink(s)
+		return err
+	})
+	if ok {
+		w.importNamed("Import from a link", "VLESS", link)
+	}
+}
+
+// importNamed saves the tunnel of a configuration or a link as a file, under
+// a name the user picks.
+func (w *window) importNamed(title, name, text string) {
+	fail := func(msg string, err error) {
+		messageBox(w.f.hwnd, msg+":\n\n"+err.Error(), windows.MB_ICONWARNING)
+	}
+	if config.IsLink(text) {
+		conf, called, err := config.FromLink(text)
+		if err != nil {
+			fail("Could not use the link", err)
+			return
+		}
+		text = conf
+		if called = userconf.CleanName(called); called != "" {
+			name = called
+		}
+	}
+	if _, err := config.Parse(text, "new"); err != nil {
+		fail("This is not a tunnel", err)
 		return
 	}
-	name, ok := askText(w.f.hwnd, "Import a QR code", "Name for the new tunnel:", "QR", func(s string) error {
+	name, ok := askText(w.f.hwnd, title, "Name for the new tunnel:", name, func(s string) error {
 		if err := userconf.ValidName(s); err != nil {
 			return err
 		}

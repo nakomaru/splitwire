@@ -60,7 +60,7 @@ func (a *app) rebuild() {
 	systray.AddSeparator()
 
 	a.onClick(systray.AddMenuItem("Open "+appTitle(), "Tunnels, their apps and settings"), gen, a.openWindow)
-	a.splitMI = systray.AddMenuItem("Split VPN", "One tunnel carries the apps its Mode picks")
+	a.splitMI = systray.AddMenuItem("Split VPN", "Tunnels for the apps that their Mode picks")
 	a.splitOffMI = a.splitMI.AddSubMenuItemCheckbox("Off", "", true)
 	a.onClick(a.splitOffMI, gen, a.splitOff)
 	a.vpnsMI = systray.AddMenuItem("VPNs", "Any number of tunnels, each carrying its AllowedIPs for every app")
@@ -147,7 +147,7 @@ func routeDetail(c *config.Config) string {
 	return fmt.Sprintf("%s and %d more", ranges[0], len(ranges)-1)
 }
 
-// splitDetail describes the apps a configuration picks as the Split VPN.
+// splitDetail describes the apps a configuration picks as a Split VPN.
 func splitDetail(c *config.Config) string {
 	if c.Mode == config.ModeFull {
 		return "pick Include or Exclude first"
@@ -180,6 +180,18 @@ func roleName(as string) string {
 		return "VPN"
 	}
 	return "proxy"
+}
+
+// lastSeen says when a tunnel's server last answered: a WireGuard peer with a
+// handshake, and a VLESS server, which has no key, with a connection.
+func lastSeen(p stats.Peer) string {
+	switch {
+	case p.PublicKey != "":
+		return "handshake " + stats.Ago(p.LastHandshake)
+	case p.LastHandshake.IsZero():
+		return "no connection yet"
+	}
+	return "last connection " + stats.Ago(p.LastHandshake)
 }
 
 // short describes a manager tunnel in a few words.
@@ -275,7 +287,8 @@ func (a *app) refreshLocked() {
 	systray.SetTooltip(truncate("SplitWire: "+summary, 120))
 	a.summaryMI.SetTitle(truncate(summary, 100))
 
-	splitName, vpns, proxies := "", 0, 0
+	var splits []string
+	vpns, proxies := 0, 0
 	for name, m := range a.menus {
 		var t *ipc.Tunnel
 		if connected {
@@ -287,7 +300,7 @@ func (a *app) refreshLocked() {
 		}
 		switch t.As {
 		case ipc.AsSplit:
-			splitName = name
+			splits = append(splits, name)
 		case ipc.AsVPN:
 			vpns++
 		}
@@ -295,12 +308,15 @@ func (a *app) refreshLocked() {
 			proxies++
 		}
 	}
-	if splitName != "" {
-		a.splitMI.SetTitle("Split VPN: " + splitName)
-	} else {
+	switch len(splits) {
+	case 0:
 		a.splitMI.SetTitle("Split VPN: off")
+	case 1:
+		a.splitMI.SetTitle("Split VPN: " + splits[0])
+	default:
+		a.splitMI.SetTitle("Split VPNs: " + fmt.Sprint(len(splits)) + " running")
 	}
-	check(a.splitOffMI, splitName == "")
+	check(a.splitOffMI, len(splits) == 0)
 	enable(a.splitOffMI, connected)
 	if vpns > 0 {
 		a.vpnsMI.SetTitle("VPNs: " + fmt.Sprint(vpns) + " running")
@@ -331,8 +347,8 @@ func (a *app) refreshTunnel(name string, m *tunnelMenu, t *ipc.Tunnel, f tunnelF
 		m.status.Show()
 	case t != nil && t.State == ipc.StateUp && len(t.Peers) > 0:
 		p := t.Peers[0]
-		m.status.SetTitle(fmt.Sprintf("%s (%s): handshake %s, received %s, sent %s", name, short(t),
-			stats.Ago(p.LastHandshake), stats.Bytes(p.RxBytes), stats.Bytes(p.TxBytes)))
+		m.status.SetTitle(fmt.Sprintf("%s (%s): %s, received %s, sent %s", name, short(t), lastSeen(p),
+			stats.Bytes(p.RxBytes), stats.Bytes(p.TxBytes)))
 		m.status.Show()
 	case t != nil:
 		m.status.SetTitle(name + ": " + short(t))

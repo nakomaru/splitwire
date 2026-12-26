@@ -19,7 +19,7 @@ const (
 // keywords are the values that name a choice.
 var keywords = map[string]bool{
 	"on": true, "off": true, "true": true, "false": true, "yes": true, "no": true,
-	"auto": true, "full": true, "include": true, "exclude": true, "vpn": true,
+	"auto": true, "none": true, "reality": true, "tls": true, "full": true, "include": true, "exclude": true, "vpn": true,
 }
 
 // confSpans finds the styled runs of a WireGuard configuration, in UTF-16

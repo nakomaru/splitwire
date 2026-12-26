@@ -1,0 +1,17 @@
+{
+	"luci-app-splitwire": {
+		"description": "Manage SplitWire's tunnels",
+		"read": {
+			"file": {
+				"/etc/splitwire/*.conf": ["read"],
+				"/usr/sbin/splitwired status -json": ["exec"]
+			},
+			"ubus": { "luci-rpc": ["getHostHints"] },
+			"uci": ["splitwire"]
+		},
+		"write": {
+			"file": { "/etc/splitwire/*.conf": ["write", "remove"] },
+			"uci": ["splitwire"]
+		}
+	}
+}
