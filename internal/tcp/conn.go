@@ -92,9 +92,13 @@ type Conn struct {
 	rackAt                      int64
 	rackEnd                     uint32
 	tries                       int
-	srtt, rttvar                int64
-	minRTT                      int64
-	probed                      bool
+	// The newest segment with an acknowledgment went from ackSeq to ackEnd.
+	ackSeq, ackEnd uint32
+	// heard is when the peer last answered.
+	heard        int64
+	srtt, rttvar int64
+	minRTT       int64
+	probed       bool
 
 	// Receiving. rcvBuf starts at the first byte the reader has not taken.
 	rcvNxt, rcvAdv uint32
@@ -189,6 +193,7 @@ func (c *Conn) sendSYN() {
 	var b [96]byte
 	pkt := appendSegment(b[:0], &c.out, c.iss, c.ackField(), flags, c.window(), c.synOpts(o[:0]))
 	c.sndNxt = c.iss + 1
+	c.ackSeq, c.ackEnd = c.iss, c.sndNxt
 	c.flight = c.flight[:0]
 	c.addFlight(sent{seq: c.iss, end: c.iss + 1, at: c.s.now(), tries: uint8(min(c.tries, 100))})
 	c.tRTO = c.s.now() + min(int64(firstRTO)<<c.tries, int64(maxRTO))
@@ -237,7 +242,10 @@ func (c *Conn) send(seq, end uint32) {
 	x, y := c.sndBuf.slices(off, n)
 	copy(b[h+copy(b[h:], x):], y)
 	packet.PutChecksum(b[packet.IPLen(c.out.V6):h+n], &c.out)
-	c.ackDue, c.tAck = 0, 0
+	c.ackSeq, c.ackEnd = seq, end
+	if upTo(end, c.sndUna+c.sndWnd) {
+		c.ackDue, c.tAck = 0, 0 // beyond the window, nobody reads it
+	}
 	c.s.cfg.Send(b[:h+n])
 	segPool.Put(bp)
 }
@@ -258,10 +266,21 @@ func (c *Conn) sackOpts(b []byte, n int) []byte {
 	return b
 }
 
+// bareSeq is the sequence number of segments without data. A peer whose
+// window has shrunk ignores one from beyond it.
+func (c *Conn) bareSeq() uint32 {
+	if edge := c.sndUna + c.sndWnd; c.state != synSent && c.state != synReceived && before(edge, c.sndNxt) {
+		return edge
+	}
+	return c.sndNxt
+}
+
 func (c *Conn) sendAck() {
 	var o [maxSACKs*8 + 4]byte
 	var b [128]byte
-	pkt := appendSegment(b[:0], &c.out, c.sndNxt, c.rcvNxt, packet.ACK, c.window(), c.sackOpts(o[:0], 0))
+	seq := c.bareSeq()
+	c.ackSeq, c.ackEnd = seq, seq
+	pkt := appendSegment(b[:0], &c.out, seq, c.rcvNxt, packet.ACK, c.window(), c.sackOpts(o[:0], 0))
 	c.ackDue, c.tAck = 0, 0
 	c.s.cfg.Send(pkt)
 }
@@ -511,7 +530,10 @@ func (c *Conn) timeout(now int64) {
 	if c.state == synSent || c.state == synReceived {
 		limit = maxSYNs
 	}
-	if c.tries > limit {
+	// A peer that keeps answering that its window is shut is alive, so its
+	// connection stays for as long as the app keeps it open.
+	waiting := c.sndWnd == 0 && !c.readClosed && now-c.heard < 2*int64(maxRTO)
+	if c.tries > limit && !waiting {
 		c.failLocked(syscall.ETIMEDOUT, c.state != synSent)
 		return
 	}
@@ -669,19 +691,28 @@ func (c *Conn) acked(h *header, hasData bool) bool {
 		c.sendAck()
 		return false
 	}
+	now := c.s.now()
+	c.heard = now
 	if before(h.ack, c.sndUna) {
 		return true
 	}
-	now := c.s.now()
 	advanced := int(h.ack - c.sndUna)
 	wnd := uint32(h.wnd) << c.sndScale
 	sameWindow := wnd == c.sndWnd
+	wasShut := c.sndWnd == 0
 	if before(c.sndWl1, h.seq) || (c.sndWl1 == h.seq && upTo(c.sndWl2, h.ack)) {
 		c.sndWnd = wnd
 		c.sndWl1, c.sndWl2 = h.seq, h.ack
 		c.maxWnd = max(c.maxWnd, wnd)
 		if wnd != 0 {
 			c.tPersist = 0
+		}
+		if before(c.ackEnd, h.ack) || before(h.ack+wnd, c.ackSeq) {
+			// The peer drops a segment from outside its window with the
+			// acknowledgment that it carries: one that it has already, or
+			// one that counted on window it took back.
+			c.ackDue = max(c.ackDue, 2*c.rcvMSS)
+			c.markDirty()
 		}
 	}
 	newest := int64(0)
@@ -718,6 +749,17 @@ func (c *Conn) acked(h *header, hasData bool) bool {
 			c.recovering = false
 		}
 		c.wCond.Broadcast()
+	}
+	if wasShut && c.sndWnd != 0 && len(c.flight) > 0 {
+		// The peer dropped what arrived while its window was shut, so that
+		// goes out again now and not at the next timeout, which may be a
+		// minute away.
+		c.tries = 0
+		for i := range c.flight {
+			c.flight[i].lost = !c.flight[i].sacked
+		}
+		c.recovering, c.recoverTo = true, c.sndNxt
+		c.tRTO = now + c.rto()
 	}
 	sacked := 0
 	if c.sackOK && len(h.opts) > 0 && len(c.flight) > 0 {
@@ -876,8 +918,9 @@ func (c *Conn) receive(seq uint32, data []byte, fin bool) {
 		data = data[min(int(d), len(data)):]
 		seq = c.rcvNxt
 	}
+	cut := false
 	if room := int(int32(c.rcvAdv - seq)); len(data) > room {
-		data, fin = data[:max(0, room)], false
+		data, fin, cut = data[:max(0, room)], false, true
 	}
 	if c.readClosed && len(data) > 0 {
 		// Nobody will read this: the peer must know that it is lost.
@@ -928,11 +971,18 @@ func (c *Conn) receive(seq uint32, data []byte, fin bool) {
 	if !hole {
 		c.rCond.Broadcast()
 	}
-	if hole || filled {
+	if hole || filled || cut {
+		// What did not fit may be a probe, whose sender waits to hear how
+		// large the window is.
 		c.sendAck()
 		return
 	}
 	c.ackDue += len(data)
+	c.markDirty()
+}
+
+// markDirty has Flush look at the connection.
+func (c *Conn) markDirty() {
 	if !c.dirty {
 		c.dirty = true
 		c.s.dirty = append(c.s.dirty, c)
@@ -965,7 +1015,7 @@ func (c *Conn) failLocked(err error, reset bool) {
 		if c.state == synReceived && c.sndNxt == c.iss {
 			c.s.cfg.Send(appendSegment(nil, &c.out, 0, c.rcvNxt, packet.RST|packet.ACK, 0, nil))
 		} else {
-			c.s.cfg.Send(appendSegment(nil, &c.out, c.sndNxt, c.rcvNxt, packet.RST|packet.ACK, 0, nil))
+			c.s.cfg.Send(appendSegment(nil, &c.out, c.bareSeq(), c.rcvNxt, packet.RST|packet.ACK, 0, nil))
 		}
 	}
 	c.state = closed

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"splitwire/internal/packet"
@@ -362,4 +363,211 @@ func BenchmarkLocal(b *testing.B) {
 			}
 		})
 	}
+}
+
+// segment is a packet from the peer.
+func segment(k *packet.Key, seq, ack uint32, flags uint8, wnd uint16, data []byte) *packet.Packet {
+	b := make([]byte, 100+len(data))
+	h := putHeader(b, k, seq, ack, flags, wnd, nil, len(data))
+	copy(b[h:], data)
+	b = b[:h+len(data)]
+	packet.PutChecksum(b[packet.IPLen(k.V6):], k)
+	p := new(packet.Packet)
+	if err := p.Parse(b); err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// accepted is a connection that a peer made of single segments opened from
+// sequence number 100, and what the stack sends it.
+func accepted(t *testing.T, local bool, wnd uint16) (*Stack, *Conn, packet.Key, chan *packet.Packet) {
+	t.Helper()
+	out := make(chan *packet.Packet, 4096)
+	s := New(Config{MTU: 1500, Local: local, Buffer: 64 << 10, Send: func(b []byte) {
+		p := new(packet.Packet)
+		if p.Parse(bytes.Clone(b)) == nil {
+			out <- p
+		}
+	}})
+	k := packet.NewKey(packet.TCP, netip.MustParseAddrPort("10.0.0.2:5000"), netip.MustParseAddrPort("203.0.113.7:80"))
+	c, err := s.Accept(segment(&k, 100, 0, packet.SYN, wnd, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Complete()
+	syn := parseHeader((<-out).Transport())
+	s.Input(segment(&k, 101, syn.seq+1, packet.ACK, wnd, nil))
+	return s, c, k, out
+}
+
+// A peer that stops reading, but answers every probe, keeps its connection,
+// and gets the rest at once when it reads on.
+func TestShutWindow(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			s, c, k, out := accepted(t, local, 1000)
+			go c.Write(make([]byte, 5000))
+			start := time.Now()
+			got, base := uint32(0), c.iss+1
+			window := func() uint16 {
+				if time.Since(start) > 30*time.Minute {
+					return 5000
+				}
+				return uint16(1000 - min(got, 1000))
+			}
+			answer := func() { s.Input(segment(&k, 101, base+got, packet.ACK, window(), nil)) }
+			for time.Since(start) < 30*time.Minute {
+				select {
+				case p := <-out:
+					h := parseHeader(p.Transport())
+					if h.flags&packet.RST != 0 {
+						t.Errorf("local=%t: reset after %s", local, time.Since(start))
+						return
+					}
+					if h.seq == base+got && got < 1000 {
+						got += uint32(len(p.Payload()))
+					}
+					answer()
+				case <-time.After(time.Second):
+				}
+			}
+			time.Sleep(time.Second)
+			for len(out) > 0 {
+				<-out
+			}
+			answer()
+			open := time.Now()
+			for got < 5000 {
+				p := <-out
+				if h := parseHeader(p.Transport()); h.seq == base+got {
+					got += uint32(len(p.Payload()))
+					answer()
+				}
+			}
+			if d := time.Since(open); d > time.Second {
+				t.Errorf("local=%t: the rest took %s", local, d)
+			}
+			c.Reset()
+		})
+	}
+}
+
+// A connection that the app has closed does not wait for its peer forever.
+func TestShutWindowClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, c, k, out := accepted(t, true, 1000)
+		c.Write(make([]byte, 5000))
+		c.Close()
+		base, taken := c.iss+1, uint32(0)
+		for start := time.Now(); time.Since(start) < time.Hour; {
+			p := <-out
+			h := parseHeader(p.Transport())
+			if h.flags&packet.RST != 0 {
+				return
+			}
+			if h.seq == base {
+				taken = uint32(len(p.Payload()))
+			}
+			s.Input(segment(&k, 101, base+taken, packet.ACK, 0, nil))
+		}
+		t.Error("still open after an hour")
+	})
+}
+
+// Acknowledgments stay inside the window of a peer that takes back some of
+// what it offered.
+func TestShrunkWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, c, k, out := accepted(t, true, 20000)
+		c.Write(make([]byte, 10000))
+		synctest.Wait()
+		for len(out) > 0 {
+			<-out
+		}
+		base := c.iss + 1
+		s.Input(segment(&k, 101, base+3000, packet.ACK, 0, []byte("x")))
+		s.Flush()
+		time.Sleep(100 * time.Millisecond)
+		h := parseHeader((<-out).Transport())
+		if h.seq != base+3000 || h.ack != 102 {
+			t.Errorf("acknowledged %d from %d", h.ack-100, h.seq-base)
+		}
+		// It opens again: everything it dropped follows without a timeout.
+		for len(out) > 0 {
+			<-out
+		}
+		at := time.Now()
+		s.Input(segment(&k, 102, base+3000, packet.ACK, 20000, nil))
+		p := <-out
+		if h := parseHeader(p.Transport()); h.seq != base+3000 || len(p.Payload()) == 0 || time.Since(at) != 0 {
+			t.Errorf("sent %d bytes from %d after %s", len(p.Payload()), h.seq-base, time.Since(at))
+		}
+		c.Reset()
+	})
+}
+
+// A peer drops an acknowledgment that starts outside its window, so one
+// that starts inside follows.
+func TestAckRepeated(t *testing.T) {
+	for _, window := range []struct{ was, has, wnd uint32 }{
+		{3000, 10000, 0},   // it had taken the rest already
+		{3000, 6000, 2000}, // and then took back some window
+		{8000, 4000, 1000},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s, c, k, out := accepted(t, true, 20000)
+			c.Write(make([]byte, 10000))
+			base := c.iss + 1
+			s.Input(segment(&k, 101, base, packet.ACK, uint16(window.was), []byte("x")))
+			s.Flush()
+			synctest.Wait()
+			for len(out) > 0 {
+				<-out
+			}
+			s.Input(segment(&k, 102, base+window.has, packet.ACK, uint16(window.wnd), nil))
+			s.Flush()
+			n := 0
+			for len(out) > 0 {
+				p := <-out
+				if h := parseHeader(p.Transport()); len(p.Payload()) == 0 {
+					n++
+					if d := h.seq - base; h.ack != 102 || d < window.has || d > window.has+window.wnd {
+						t.Errorf("%v: acknowledged %d from %d", window, h.ack-100, d)
+					}
+				}
+			}
+			if n != 1 {
+				t.Errorf("%v: %d acknowledgments", window, n)
+			}
+			c.Reset()
+		})
+	}
+}
+
+// A byte beyond a full window is answered with the window.
+func TestProbeAnswered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, c, k, out := accepted(t, true, 60000)
+		seq, ack := uint32(101), c.iss+1
+		for c.rcvBuf.n < 64<<10 {
+			n := min(1000, 64<<10-c.rcvBuf.n)
+			s.Input(segment(&k, seq, ack, packet.ACK, 60000, make([]byte, n)))
+			s.Flush()
+			seq += uint32(n)
+		}
+		time.Sleep(time.Second)
+		for len(out) > 0 {
+			<-out
+		}
+		s.Input(segment(&k, seq, ack, packet.ACK, 60000, []byte{1}))
+		s.Flush()
+		if len(out) != 1 {
+			t.Fatalf("%d answers", len(out))
+		}
+		if h := parseHeader((<-out).Transport()); h.ack != seq || h.wnd != 0 {
+			t.Errorf("the answer is ack %d, window %d", h.ack-seq, h.wnd)
+		}
+		c.Reset()
+	})
 }
